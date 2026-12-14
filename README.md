@@ -1,6 +1,6 @@
 # Vice City on PlayStation 1
 
-Build a playable PS1 port from your own installation of **classic Vice City for Windows**. The conversion runs locally. The source repository contains the runtime and conversion tools. The game files, converted assets, optional animation mod, and finished disc stay on your machine.
+Build a playable PS1 port from your own installation of **classic Vice City for Windows**. The conversion runs locally. The source repository contains the runtime, conversion tools, and gameplay screenshots. The game files, converted assets, optional animation mod, and finished disc stay on your machine.
 
 ## Build from the PC game on macOS
 
@@ -20,6 +20,14 @@ The first build needs internet access for pinned DragonFF, Meshoptimizer, mkpsxi
 
 Open **`build/disc/ocean.cue`** in a PS1 emulator, keeping `ocean.bin` alongside it. The default build targets emulator boot. For a developer checkout with SDL2 and the PCSX-ReARMed libretro core installed under `.deps/`, `sh runtime/play.sh` starts the bundled Mac frontend. The first driving route runs north past the hotel and back to the starting checkpoint.
 
+## Gameplay
+
+| Ocean Drive | Bridge approach | Tommy on foot |
+| --- | --- | --- |
+| ![Driving north on Ocean Drive](docs/screenshots/ocean-facades.png) | ![Driving onto the bridge](docs/screenshots/bridge-deck.png) | ![Tommy beside a car](docs/screenshots/tommy.png) |
+
+## Controls
+
 | Action | PlayStation pad | Mac emulator |
 | --- | --- | --- |
 | Accelerate, brake or reverse | Cross, Square | W, S |
@@ -35,7 +43,7 @@ Open **`build/disc/ocean.cue`** in a PS1 emulator, keeping `ocean.bin` alongside
 | Jump on foot | Square | Space |
 | Map | Start | M or Escape |
 
-For custom pedestrian knockdowns and driver ejections, pass `--ragdoll "/path/to/mod-folder"` after `"$GAME_DIR"` in the street actor export command below. The exporter accepts the Inventor LS PAK or a classic ped.ifp.
+Walking past a pedestrian nudges them aside. Sprinting into one plays a knockdown animation. Both contacts leave the wanted level unchanged. To use custom fall and ejection animations, append `--ragdoll "/path/to/mod-folder"` to the build command. The exporter accepts the Inventor LS PAK or a classic ped.ifp.
 
 The radio cycles through nine Vice City stations and off. The station name and a temporary 24-pixel logo appear in the top center of the HUD. All nine broadcasts stream from disc as 18.9 kHz mono ADPCM. During packaging, the XA sound units are rearranged into SPU blocks with their original sample codes. A 64 KiB loop in SPU RAM plays through map reads. The runtime refills it asynchronously, eight sectors at a time, through a 16 KiB main-RAM buffer. The engine, horn and tyre effects have separate SPU voices.
 

@@ -65,7 +65,7 @@ static struct GroundSample foot_floor(int x,int y,int reference){
     return ground;
 }
 static int walkable(int x,int y){
-    if(pedestrian_at(x,y,run.on_foot?foot_height:chassis_height-40) || traffic_at(x,y,32))return 0;
+    if(traffic_at(x,y,32))return 0;
 
     for(int i=0;i<4;i++){
         int xx=x+(i==0?15:i==1?-15:0), yy=y+(i==2?15:i==3?-15:0);
@@ -138,12 +138,25 @@ static void enter_nearest_car(void){
     run.on_foot=0;play_sound(2,SND_CLOSE,0x2400);
 }
 // Distance in 1/256 of a world unit. Preserve both axes below one unit.
-static int move_foot(int angle,int amount){
+static int move_foot(int angle,int amount,int sprint){
     foot_frac_x+=amount*isin(angle)/4096;
     foot_frac_y+=amount*icos(angle)/4096;
     int dx=foot_frac_x/256,dy=foot_frac_y/256;
     if((dx || dy) && !walkable(run.player_x+dx,run.player_y+dy)){
         foot_frac_x=foot_frac_y=0;return 0;
+    }
+    struct PedBody *p=pedestrian_at(run.player_x+dx,run.player_y+dy,foot_height);
+    if(p && (dx || dy)){
+        int side=(p->x-run.player_x)*icos(angle)-(p->y-run.player_y)*isin(angle);
+        int shove=side<0?-12:12;
+        int ox=dx+(icos(angle)*shove>>12),oy=dy-(isin(angle)*shove>>12);
+        int nx=p->x+ox,ny=p->y+oy;
+        struct PedBody *other=pedestrian_at(nx,ny,foot_height);
+        if(!walkable(nx,ny) || (other && other!=p)){
+            foot_frac_x=foot_frac_y=0;return 0;
+        }
+        p->offset_x+=ox;p->offset_y+=oy;p->x=nx;p->y=ny;
+        if(sprint){p->angle=angle;p->down_until=run.frames+50;}
     }
     run.player_x+=dx;run.player_y+=dy;
     foot_frac_x-=dx*256;foot_frac_y-=dy*256;return 1;
@@ -160,7 +173,7 @@ static void step_jump(void){
         // 50 simulation steps/s, converted to NTSC VBlanks.
         jump_v=1658;
     }else if(phase==JUMP_AIR){
-        move_foot(jump_heading,jump_rate);
+        move_foot(jump_heading,jump_rate,0);
         struct GroundSample floor=foot_floor(run.player_x,run.player_y,foot_height);
         int ground=floor.kind && floor.kind!=3?floor.height:foot_height-run.jump_lift;
         jump_v-=91; // reVC gravity 0.008 per 50 Hz step squared.
@@ -192,7 +205,7 @@ static void player_input(int buttons,int edge){
             for(int side=-1;side<=1;side+=2){
                 int x=run.x+side*(icos(run.heading)*110>>12);
                 int y=run.y-side*(isin(run.heading)*110>>12);
-                if(!walkable(x,y))continue;
+                if(!walkable(x,y) || pedestrian_at(x,y,chassis_height-40))continue;
                 run.on_foot=1;run.player_x=x;run.player_y=y;
                 run.player_heading=run.heading;run.speed=0;stride=0;idle_clock=0;
                 foot_height=chassis_height-40;reset_foot_motion();
@@ -247,7 +260,7 @@ static void player_input(int buttons,int edge){
     // Keep swept movement shorter than the player's collision radius.
     for(int left=ticks;amount && left>0;){
         int step=left>2?2:left;left-=step;
-        if(!move_foot(move_heading,amount*step))break;
+        if(!move_foot(move_heading,amount*step,fast && direction>0))break;
         distance+=abs(amount)*step;
     }
     idle_clock=(idle_clock+ticks)%150;

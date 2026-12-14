@@ -1391,6 +1391,31 @@ int main(int argc,char **argv){
             }
             continue;
         }
+        if(variant && (!strcmp(variant,"ped-brush") || !strcmp(variant,"ped-sprint"))){
+            static int start,initial_y,pushed,fallen;
+            int *ped=(int*)(ram+(strtoul(getenv("VC_PED_BODY"),NULL,16)&0x1fffff));
+            int sprint=!strcmp(variant,"ped-sprint");
+            pressed=0;
+            if(!start && state.frames>=12 && ped[0] && !ped[6]){
+                int player[]={1,ped[1]+8,ped[2]-32,0};
+                memcpy(ram+address+offsetof(struct State,on_foot),player,sizeof(player));
+                memcpy(ram+(strtoul(getenv("VC_FOOT_HEIGHT"),NULL,16)&0x1fffff),ped+3,4);
+                initial_y=player[2];start=state.frames;
+            }
+            if(start){
+                pressed=1u<<RETRO_DEVICE_ID_JOYPAD_UP;
+                if(sprint)pressed|=1u<<RETRO_DEVICE_ID_JOYPAD_B;
+                if(abs(ped[4])>=6)pushed=1;
+                if(ped[6]>state.frames)fallen=1;
+                if(state.wanted || ped[8])return 1;
+                if(state.frames>=start+20){
+                    printf("Ped contact: pushed %d, fell %d, travelled %d, wanted %d\n",pushed,fallen,state.player_y-initial_y,state.wanted);
+                    return !(pushed && fallen==sprint && state.player_y-initial_y>35);
+                }
+            }
+            if(state.frames>260)return 1;
+            continue;
+        }
         if(variant && (!strcmp(variant,"pull-ped") || !strcmp(variant,"pull-driver"))){
             int driver=!strcmp(variant,"pull-driver"),t=state.frames;
             int *ped=(int*)(ram+(strtoul(getenv("VC_PED_BODY"),NULL,16)&0x1fffff));

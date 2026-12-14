@@ -31,11 +31,11 @@ static void find_posts(int x,int y){
 struct PedBody {int active,x,y,z,offset_x,offset_y,down_until,angle,damage;};
 static struct PedBody ped_bodies[2];
 static int flee_steps[2];
-static int pedestrian_at(int x,int y,int height){
+static struct PedBody *pedestrian_at(int x,int y,int height){
     for(int i=0;i<2;i++){
         const struct PedBody *p=ped_bodies+i;
         int dx=x-p->x,dy=y-p->y;
-        if(p->active && !p->down_until && abs(p->z-height)<80 && abs(dx)<35 && abs(dy)<35 && dx*dx+dy*dy<35*35)return 1;
+        if(p->active && !p->down_until && abs(p->z-height)<80 && abs(dx)<35 && abs(dy)<35 && dx*dx+dy*dy<35*35)return ped_bodies+i;
     }
     return 0;
 }
@@ -69,8 +69,10 @@ static void movable_contacts(int x,int y,int h){
             if(abs(run.speed)>=18 && abs(abs(side)-53)<22 && abs(abs(along)-90)<27)p->damage=100;
             continue;
         }
-        if(abs(side)>=90 || abs(along)>=195)continue;
-        if(abs(run.speed)>=12){
+        int width=vehicle_half(run.vehicle_model,0),length=vehicle_half(run.vehicle_model,1);
+        int sx=bound(abs(side)-width,0,220),sy=bound(abs(along)-length,0,220);
+        if(sx*sx+sy*sy>=14*14)continue;
+        if(abs(run.speed)>=12 && abs(side)<=width && along*(run.speed<0?-1:1)>length/2){
             p->damage=bound(p->damage+(abs(run.speed)>36?100:30),0,100);
             report_crime(p->damage==100?90:40);
             p->down_until=run.frames+50;
@@ -78,7 +80,7 @@ static void movable_contacts(int x,int y,int h){
             run.solid_kind=13;run.solid_hits++;run.speed-=run.speed/12;
             continue;
         }
-        int push=(side<0?-1:1)*(92-abs(side));
+        int push=(side<0?-1:1)*(width+15-abs(side));
         int ox=(c*push)>>12,oy=-(s*push>>12);
         p->offset_x+=ox;p->offset_y+=oy;p->x+=ox;p->y+=oy;
         run.solid_kind=13;run.solid_hits++;run.speed-=run.speed/8;

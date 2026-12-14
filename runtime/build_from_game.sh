@@ -1,8 +1,13 @@
 #!/bin/sh
 # Build the playable PS1 port from a classic PC installation on macOS.
 set -eu
-if [ "$#" -ne 1 ]; then echo 'Usage: sh runtime/build_from_game.sh "/path/to/Grand Theft Auto Vice City"' >&2; exit 2; fi
+if [ "$#" -ne 1 ] && { [ "$#" -ne 3 ] || [ "$2" != --ragdoll ]; }; then echo 'Usage: sh runtime/build_from_game.sh "/path/to/Grand Theft Auto Vice City" [--ragdoll "/path/to/mod-folder"]' >&2; exit 2; fi
 VC_GAME_DIR=$(cd "$1" && pwd -P)
+shift
+if [ "$#" -eq 2 ]; then
+    animation_source=$(python3 -c 'from pathlib import Path; import sys; print(Path(sys.argv[1]).resolve(strict=True))' "$2")
+    set -- --ragdoll "$animation_source"
+fi
 export VC_GAME_DIR
 cd "$(dirname "$0")/.."
 blender=${BLENDER:-/Applications/Blender.app/Contents/MacOS/Blender}
@@ -43,7 +48,7 @@ fresh_blender runtime/export_block.py
 city_blender -P runtime/export_north.py
 uv run --script runtime/import_fx.py "$VC_GAME_DIR" "$disc"
 fresh_blender runtime/import_lights.py -- "$VC_GAME_DIR"
-fresh_blender runtime/export_street_actors.py -- "$VC_GAME_DIR"
+fresh_blender runtime/export_street_actors.py -- "$VC_GAME_DIR" "$@"
 fresh_blender runtime/export_player.py -- "$VC_GAME_DIR"
 fresh_blender runtime/export_player.py -- "$VC_GAME_DIR" --combat-only
 python3 runtime/export_combat.py "$VC_GAME_DIR"

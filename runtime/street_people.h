@@ -280,7 +280,8 @@ static void street_people(void){
             }
             if(!p->down_until){
                 if(!flee_steps[index] && (abs(x+p->offset_x-p->x)>8*64 || abs(y+p->offset_y-p->y)>8*64))p->offset_x=p->offset_y=0;
-                if(abs(x-run.x)>5*64 || abs(y-run.y)>5*64){
+                if((abs(x-run.x)>5*64 || abs(y-run.y)>5*64) &&
+                   (!run.on_foot || abs(p->x-run.player_x)>96 || abs(p->y-run.player_y)>96)){
                     p->offset_x-=bound(p->offset_x,-6,6);p->offset_y-=bound(p->offset_y,-6,6);
                 }
                 int route_x=x,route_y=y;
