@@ -1,0 +1,8 @@
+.deps/
+build/
+__pycache__/
+
+.DS_Store
+
+# Local reference image, superseded by the road geometry from the player's install.
+/world/assets/vice-city-road-lines.png

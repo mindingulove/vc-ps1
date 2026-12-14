@@ -1,0 +1,160 @@
+# Vice City on PlayStation 1
+
+Run `sh runtime/play.sh` from this directory on the Mac. For a standalone emulator, open `build/disc/ocean.cue` with `ocean.bin` beside it. Drive north past the hotel and return to the start to finish the checkpoint route.
+
+| Action | PlayStation pad | Mac emulator |
+| --- | --- | --- |
+| Accelerate, brake or reverse | Cross, Square | W, S |
+| Steer or walk | Left stick | A/D to steer, WASD to walk |
+| Orbit camera | Right stick | Move mouse, F7 releases or captures it |
+| J-turn | Build reverse speed, release Square and steer hard, then accelerate | Back up with S, release S and hold A or D, then W to drive out |
+| Handbrake, horn | R1, L3 | Space, H |
+| Enter or exit a car, pull its driver out, or throw a nearby pedestrian | Triangle | F |
+| Change station | D-pad up/down | Mouse wheel |
+| Aim on foot | Hold R1 to lock on, L2/R2 switch targets | Hold left mouse to aim and fire repeatedly, or hold right mouse or Z to aim only. Move mouse to turn and WASD to move |
+| Attack, cycle weapon | Circle, L2/R2 | Left click, Q/E or wheel |
+| Run on foot | Hold Cross while moving | Hold Left Shift while moving |
+| Jump on foot | Square | Space |
+| Map | Start | M or Escape |
+
+For custom pedestrian knockdowns and driver ejections, pass `--ragdoll "/path/to/mod-folder"` after `"$GAME_DIR"` in the street actor export command below. The exporter accepts the Inventor LS PAK or a classic ped.ifp.
+
+The radio cycles through nine Vice City stations and off. The station name and a temporary 24-pixel logo appear in the top center of the HUD. All nine broadcasts stream from disc as 18.9 kHz mono ADPCM. During packaging, the XA sound units are rearranged into SPU blocks with their original sample codes. A 64 KiB loop in SPU RAM plays through map reads. The runtime refills it asynchronously, eight sectors at a time, through a 16 KiB main-RAM buffer. The engine, horn and tyre effects have separate SPU voices.
+
+## Tommy and sound
+
+Tommy uses the installed game's player DFF and a 64×64 version of its skin. The 460-triangle mesh uses 57 baked poses from seven retail clips for idle, walking, running, walking backward, jump launch, glide and landing. Ground movement follows the elapsed game time and the root distance in ped.ifp. The run covers 6.44 m/s. Jump timing and momentum follow the player branch of CPed::FinishLaunchCB. [reVC pedestrian code](https://github.com/mrxenginner/reVC/blob/miami/src/peds/Ped.cpp) Engine, horn, door open and close, two concrete footsteps and tyre bump come from the retail sound bank. The Cobra idle, acceleration, cruise and throttle-release clips follow the Infernus bank assignment and gear changes. Ten samples occupy 50,752 bytes of PS1 sound RAM, encoded as SPU ADPCM. Sample names follow the [Vice City audio sample enumeration](https://github.com/mrxenginner/reVC/blob/miami/src/audio/AudioSamples.h).
+
+## Animation library, effects and street population
+
+The disc contains the 105 original IFP packages from the loose animation file and both retail IMG archives. The catalog preserves all 781 clip entries and 5,480,945 source keys, indexed by package, clip and track. To extract one standalone IFP, pass its zero-based clip index to `python3 runtime/import_animations.py extract build/disc INDEX output.ifp`.
+
+On foot, press Start for the animation catalog. Left or Right selects a clip, Up or Down changes packages, Cross loads the selected Tommy preview from CD, and Start closes the catalog. The 342 compatible previews use up to 16 baked poses per clip. The original animation data retains full temporal resolution. Cutscene rigs and props require their corresponding scene players.
+
+The clock advances one game minute per real second. L2 advances six hours and L1 cycles the seven imported timecycle tables. Sky and ambient shading interpolate between hourly entries. The renderer selects nearby exterior lights from the citywide retail placements. Traffic signals cycle at intersections, and cars use the headlight and taillight positions in their original models. Braking at speed produces tyre smoke, and a fresh dent emits impact sparks. The complete particle configuration and texture dictionary are on disc. Smoke, skid marks, explosions and blood pools use untextured primitives. Only the corona sprite is needed from the particle dictionary for lights.
+
+The actor bank contains the registered vehicle and pedestrian assets, shared wheels and additional character/cutscene assets. The northern block displays a parked Taxi and Sentinel and two pedestrians walking short sidewalk routes. The parked cars use rectangular contact bounds. Elsewhere on exterior streets, cars and pedestrians follow the retail route graph. Traffic signals, mission scripts, and driving the ambient cars remain future work.
+
+## Whole city
+
+The authoring scene is `build/world/Vice City.blend`. District collections contain the original placements, shared model meshes and packed preview textures up to 128 pixels per edge. Daytime exteriors are visible on open. Enable the interior, night and distance-model collections to inspect those placements. The source database retains the original texture dictionaries and collision records.
+
+To regenerate the city from an installed copy of classic Vice City, run these commands from this directory with `GAME_DIR` pointing to the game folder containing `data` and `models`.
+
+```sh
+python3 runtime/export_radio.py "$GAME_DIR"
+python3 world/import_map.py "$GAME_DIR" build/world/vice-city.db
+uv run --script world/textures.py build/world/vice-city.db build/world/textures
+/Applications/Blender.app/Contents/MacOS/Blender -b --factory-startup --python-exit-code 1 -P world/build_scene.py
+```
+
+The disc build packs the rendered city overview into indexed tiles. Press Select to open it, Cross to zoom, the D-pad to pan while zoomed, and Select to resume driving. The citywide disc streams 3D exterior geometry, surface heights, textures, car routes, and pedestrian routes from 64 m cells. Nine reusable slots hold a 3×3 neighborhood. Crossing a cell boundary retires outlying cells and queues missing cells asynchronously, prioritizing the current cell and the direction of travel, including reverse. The hotel and northern block use the detailed meshes and collision grids, while the rest of the city uses reduced geometry, coarse facade textures and retail road and pavement collision triangles. The wheels test vertical segments against these triangles with a fixed-point adaptation of reVC’s CCollision::ProcessVerticalLineTriangle. Other terrain uses two-metre height samples and one-metre wall occupancy. Thin props, facades, overpasses and cell seams can differ from the retail scene. Interiors remain in the authoring scene.
+
+Nearby traffic uses the planar Taxi and Sentinel with their four retail wheel anchors. Their original low-detail models take over beyond 24 m from the camera. The resident hotel and three northern storefronts retain planar geometry. Elsewhere, BLDNEAR.BIN holds complete planar building faces in spatial pages. Eligible buildings switch to five baked exterior views beyond 48 m. Other pages use an 8×8 material tile beyond 32 m. Selecting a map destination starts a contiguous CD read for its streets, nearby detail and regional views.
+
+Road and sidewalk geometry retains source material IDs and DFF UVs. The CD carries repeating 64×64 road and pavement textures in the shared PIXELS.BIN archive. The per-cell material pages retain the alpha cutouts from foliage TXDs.
+
+On the map press R1 to select a district and Square to travel. Downtown, the airport, Vice Point, Little Havana, Starfish Island, Viceport and Washington Beach have tested road starts. Continuous driving also crosses the original Ocean Drive limit. Ambient cars and pedestrians follow connected path nodes, choosing another available link at intersections. Outside the detailed district, up to two cars and two pedestrians are active.
+
+Regenerate the city bank from the imported scene with the following commands. The C++ exporter uses Meshoptimizer from `.deps/meshoptimizer`.
+
+```sh
+/Applications/Blender.app/Contents/MacOS/Blender -b 'build/world/Vice City.blend' --python-exit-code 1 -P world/export_triangles.py
+/Applications/Blender.app/Contents/MacOS/Blender -b 'build/world/Vice City.blend' --python-exit-code 1 --python-expr "import bpy; s=bpy.context.scene; s.render.resolution_x=s.render.resolution_y=6144; s.render.filepath='$PWD/build/world/streets-top.png'; bpy.ops.render.render(write_still=True)"
+uv run --script world/road_textures.py
+c++ -std=c++17 -O2 -I.deps/meshoptimizer/src world/pack_tiles.cpp .deps/meshoptimizer/src/{simplifier,allocator,indexgenerator,vcacheoptimizer}.cpp -o build/world/pack-tiles
+build/world/pack-tiles
+uv run --script world/bake_facades.py
+/Applications/Blender.app/Contents/MacOS/Blender -b 'build/world/Vice City.blend' --python-exit-code 1 -P world/export_near_buildings.py
+uv run --script world/building_view_textures.py
+c++ -std=c++17 -O2 world/bake_building_views.cpp -o build/world/bake-building-views
+build/world/bake-building-views
+uv run --script world/pack_buildings.py
+uv run --script world/pack_city.py
+uv run --script world/pack_arrivals.py
+```
+
+## Current disc
+
+The disc boots into the resident Ocean Drive block with the approved planar hotel and the assembled Infernus. Each tyre samples a quarter-metre height and surface grid baked from the placed retail road COL and low hotel support surfaces. Four damped supports drive chassis height, pitch and roll, and move each wheel through its suspension travel. When a wheel crosses a raised curb, the contacted wheel and the local edge normal locate the body dent. A shallow approach climbs the curb using wheel suspension. A hard lateral impact scrubs speed and can dent the panel while preserving the direction of travel. Continue north past the checkpoint to enter the streamed block. The original return checkpoint still works. Each wheel retains its original mesh. The PS1 implementation uses LocalDentIII's rest-space smoothstep and contact-episode approach with integer math. Panel splitting, hinge failures and detached parts remain future work.
+
+From this checkout, regenerate the packed level, build the disc and replay the controller test with:
+
+```sh
+/Applications/Blender.app/Contents/MacOS/Blender -b --factory-startup --python-exit-code 1 -P runtime/export_block.py
+/Applications/Blender.app/Contents/MacOS/Blender -b 'build/world/Vice City.blend' --python-exit-code 1 -P runtime/export_north.py
+python3 runtime/import_animations.py pack "$GAME_DIR" build/disc
+uv run --script runtime/import_fx.py "$GAME_DIR" build/disc
+/Applications/Blender.app/Contents/MacOS/Blender -b --factory-startup --python-exit-code 1 -P runtime/import_lights.py -- "$GAME_DIR"
+python3 runtime/import_actors.py "$GAME_DIR" build/disc
+/Applications/Blender.app/Contents/MacOS/Blender -b --factory-startup --python-exit-code 1 -P runtime/export_street_actors.py -- "$GAME_DIR"
+/Applications/Blender.app/Contents/MacOS/Blender -b --factory-startup --python-exit-code 1 -P runtime/export_player.py -- "$GAME_DIR"
+sh runtime/build.sh
+sh runtime/verify.sh
+python3 runtime/check_imports.py
+uv run --script runtime/check_transmission.py
+```
+
+### PS1 hardware reports
+
+When a frame stops advancing, leave the console on for 20 seconds. Photograph the entire report before pressing Reset. If gameplay still accepts input, hold Start + Select + L1 + R1 for about two seconds to request a report. Requesting a report stops the game until reset. If the report never appears, photograph the last visible label and note whether sound continues.
+
+The report identifies the build, last operation, frame, recent checkpoints, GPU and DMA state, and most recent disc request. Numeric fields are hexadecimal. The low byte of TRACE holds the newest checkpoint. CD LBA is the absolute sector of the most recent request. RESULT is the most recently observed read status, and ERRORS counts observed failures. PC and CAUSE identify the exception on a CPU exception report. On a watchdog report PC samples the interrupted execution context. On a controller report those registers can reflect an earlier exception or interrupt. BADADDR is meaningful only for applicable address faults. Use the matching build's ELF or map when resolving addresses.
+
+The main replay boots the CUE in PCSX-ReARMed with HLE BIOS and 2 MiB system RAM. It exercises throttle, braking, shifts, steering, the outbound checkpoint, return, collision and reverse. Dedicated controller replays check curb impacts, a low-speed curb climb, vehicle blocking and reverse clearance at the hotel and both palms, and camera recovery at those three objects. The verification log records game-frame VBlank intervals, allocated VRAM and application RAM. The stack estimate includes its unpainted safety margin. BIOS-reserved memory is outside the application count. For the damage comparison, the harness captures the damaged car, restores the original vertices in emulator memory and captures the same stationary camera pose. The game keeps its dent during normal play. Physical hardware and retail BIOS boot remain unverified.
+
+## Northern Ocean Drive
+
+At local Y +8 m the engine requests `NORTH.BIN` from CD and polls the read while driving. It uploads one texture page per game frame and enables the northern road once the whole chunk is ready. If the read fails, the car stays inside the loaded road and the engine retries. The chunk stays resident for the return crossing. Beyond it, the city cell streamer loads and replaces adjacent terrain and street geometry.
+
+The chunk carries two clipped road meshes, the News Cafe, Starlite and Tides buildings, the adjoining alley paving and beach grass, seven texture pages and a half-metre floor and facade collision grid baked from retail COL. It opens the road up to local Y +130 m. Small props and distant scenery are omitted. The wider city uses its own sector directory and bounded nine-cell cache.
+
+## Retail collision inputs
+
+The exporter reads `oceandrv.col` from the retail IMG/DIR pair. Keep the retail `models/coll/generic.col` and `models/coll/vehicles.col` beside them under `build/retail/App_Executables/models/coll/`. All three inputs are present in this checkout.
+
+The Infernus uses the 17 original body spheres and extra probes sampled from its ten collision faces. Movement and steering are swept together. Nearby hotel faces and boxes are tested as triangles, and the two palm trunks keep their placed, oriented collision boxes. Impact direction and location feed the existing dent system. The quarter-metre road grid and padded camera grids are PS1 approximations of the retail geometry. The resident block uses these detailed collision shapes. The northern extension uses the coarser contact grid described below.
+
+## reVC routine conversion
+
+The matching Windows x64 GL3 PDB identifies 244 object modules under the reVC build directory. The transmission reference executable has SHA-256 `28d8fed4a3211e359e57b09412ba2d26f66a5d0a1e0d6519613258b2dd17d4ab`. The PS1 test compares fixed-point gear thresholds and gear decisions against the archived machine code for `InitGearRatios` (RVA 0x23c0d0) and `CalculateGearForSimpleCar` (0x23c090). The Infernus uses an adapted forward-throttle branch and prototype speed scale. Full drivetrain parity remains untested.
+
+The wheel-line setup follows the four model-frame lookups in reVC at RVA 0x218630. The Infernus uses a 0.37 m tyre radius and +0.25 / -0.17 m suspension limits, rounded to 1/64 m. Vertical forces use a PS1-specific fixed-point spring and damper. Full desktop solver parity, airborne handling and other cars remain unverified.
+
+The chase camera probes between the car and its desired eye position. The exporter bakes separate camera clearance grids for the daytime hotel and each placed palm trunk from the retail COL faces and boxes. The road height map handles pavement. When blocked, the camera retracts immediately, checks clearance for a higher view, and extends by at most 0.25 m per game frame. The camera replay seeds a stationary car beside the hotel and then accelerates away using controller input. Controller replays also verify obstruction and recovery at both palm trunks.
+
+Traffic, path following and mission script commands remain future work. City streaming and audio need PS1-specific CD scheduling and bounded asset pools.
+
+## Asset tools
+
+Run commands from this directory. The local checkout already has DragonFF under .deps. To reproduce the setup in a fresh checkout, install Blender and uv, then run:
+
+```sh
+git clone https://github.com/Parik27/DragonFF.git .deps/DragonFF
+git -C .deps/DragonFF checkout d17450e7b694044b3c23232f3d5300f9d5e2732a
+```
+
+Convert a PC texture dictionary. The size cap applies to its longest side. Smaller textures keep their size and rectangular textures keep their proportions. Each run needs a fresh output path.
+
+```sh
+uv run --script textures.py "/path/to/generic.txd" build/textures --size 64
+```
+
+Convert one extracted PC DFF into an editable Blender model. The ratio applies individually to each rigid render mesh. Small pieces keep a minimum target, and pieces below eight triangles pass through. Give each vehicle or building its own ratio and inspect the result. Use a folder of matching PNGs with original texture names to embed materials.
+
+```sh
+/Applications/Blender.app/Contents/MacOS/Blender -b --python-exit-code 1 \
+  -P models.py -- "/path/to/car.dff" build/car.blend --ratio 0.4 \
+  --textures build/textures
+```
+
+The archive supplies reVC runtime builds and supplemental TXDs. The retail PC game supplies city and vehicle models, map placement and collision. Extract the relevant DFFs and TXDs from its models/gta3.img using the matching gta3.dir index. Use the map IDE definitions to match model and dictionary names and IPL placements to reconstruct the street.
+
+## Playable milestones
+
+1. **Reconstruct one block.** Import the road, hotel frontage, palms and one rigid vehicle. Compare the reduced assets from the driving camera. Inspect wheel pivots, road seams, signage and foliage cutouts. Keep collision separate. Give road surfaces enough subdivisions to control affine texture distortion.
+2. **Drive on PS1.** Build a small PS1 runtime with controller input, chase camera, car handling and simple collision. Pack triangle data, UVs and transforms for the runtime. Convert PNGs to 4-bit or 8-bit indexed textures with palettes, then pack texture pages around the framebuffers. Log actual RAM, VRAM occupancy and worst frame time.
+3. **Stream a short route.** Split several adjoining blocks into sectors. Prefetch from CD in driving order. Test full-speed runs, immediate U-turns and repeated boundary crossings on hardware. Initial target is 20 fps, a 50 ms frame budget. Use measurements to set geometry, texture and traffic limits.
+4. **Add the Vice City gameplay loop.** Add Tommy walking, car entry and exit, light traffic and a timed pickup/drop-off. Characters need separate rigging and animation work. Expand district by district after the timed route fits memory and streams reliably.
+
+The runtime streams geometry from CD. PIXELS.BIN shares identical pixel patterns and palettes across packed assets. Tiles use 4-bit or 8-bit indices where possible and retain 16-bit color where needed.

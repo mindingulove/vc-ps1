@@ -1,0 +1,43 @@
+#!/bin/sh
+set -eu
+cd "$(dirname "$0")/.."
+sdk=.deps/sdk/PSn00bSDK-0.24-Linux
+out=build/disc
+llvm=${LLVM_BIN:-/opt/homebrew/opt/llvm/bin}
+mkdir -p "$out/libs"
+python3 runtime/pack_radio.py
+python3 runtime/vehicle_catalog.py
+python3 runtime/pack_vehicle_audio.py
+c++ -std=c++17 -O2 -shared -fPIC .deps/meshoptimizer/src/allocator.cpp .deps/meshoptimizer/src/simplifier.cpp -o "$out/meshopt.dylib"
+python3 runtime/pack_car_bank.py
+python3 runtime/pack_lights.py
+uv run --script runtime/rear_view.py
+python3 runtime/pack_contact.py
+python3 runtime/pack_bridge_rails.py
+python3 runtime/pack_drivers.py
+uv run --script runtime/pack_drive_lod.py
+uv run --script world/compress_city.py
+uv run --script world/pack_overview.py
+uv run --script runtime/pack_water.py
+uv run --script runtime/pack_player_poses.py
+uv run --script world/pack_ground_view.py
+uv run --script world/pack_skyline.py
+python3 runtime/pack_pixels.py
+c++ -std=c++17 -O2 world/pack_page_views.cpp -o "$out/pack_page_views"
+"$out/pack_page_views"
+uv run --script world/pack_surface_cover.py
+uv run --script world/pack_building_starts.py building-drive.bin
+uv run --script world/pack_arrivals.py building-drive.bin
+for lib in psxgpu psxgte psxcd psxspu psxetc psxapi c; do
+    file="lib${lib}_exe_nogprel.a"
+    "$llvm/llvm-objcopy" --strip-debug "$sdk/lib/libpsn00b/release/$file" "$out/libs/$file"
+done
+# The R3000A observes the old register when a branch-delay-slot load is
+# consumed by the following instruction. Keep Clang from scheduling such loads.
+"$llvm/clang" --target=mipsel-none-elf -march=mips1 -mabi=32 -mno-abicalls -fno-pic -msoft-float -mno-check-zero-division -G0 -ffreestanding -Os -mllvm -inline-threshold=12 -mllvm -disable-mips-delay-filler -I"$sdk/include/libpsn00b" -I"$out" -c runtime/main.c -o "$out/main.o"
+"$llvm/clang" --target=mipsel-none-elf -march=mips1 -msoft-float -mno-abicalls -c runtime/project.S -o "$out/project.o"
+ld.lld -m elf32ltsmip -T "$sdk/lib/libpsn00b/ldscripts/exe.ld" -u _start -Map="$out/ocean.map" "$out/main.o" "$out/project.o" -L"$out/libs" --start-group -lpsxgpu_exe_nogprel -lpsxgte_exe_nogprel -lpsxcd_exe_nogprel -lpsxspu_exe_nogprel -lpsxetc_exe_nogprel -lpsxapi_exe_nogprel -lc_exe_nogprel --end-group -o "$out/ocean.elf"
+"$llvm/llvm-objcopy" -O binary "$out/ocean.elf" "$out/ocean.raw"
+python3 runtime/package.py "$out"
+(cd "$out" && ../../.deps/mkpsxiso/out/mkpsxiso -y disc.xml)
+python3 runtime/export_iso.py "$out"

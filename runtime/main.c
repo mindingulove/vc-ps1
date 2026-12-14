@@ -1,0 +1,2086 @@
+#include <stdint.h>
+#include <string.h>
+#include <stdlib.h>
+#include <stdio.h>
+#include "transmission.h"
+#include <psxapi.h>
+#include <psxetc.h>
+#include <psxgpu.h>
+#include <psxgte.h>
+#include <psxpad.h>
+
+#define COUNT(a) (sizeof(a) / sizeof((a)[0]))
+/* Freestanding Clang otherwise calls libc for every fixed-point bounds test. */
+#define abs(value) __builtin_abs(value)
+#define UNIT 64
+#define BUCKETS 4096
+struct Point { short x,y,z,pad; } __attribute__((aligned(4)));
+_Static_assert(sizeof(struct Point)==8, "Packed GTE vertex stride");
+struct Face { unsigned short ids[3]; unsigned char uv[6],tex,shade; };
+struct Mesh { const struct Point *points; const struct Face *faces; int points_n, faces_n; };
+enum { FACES_PER_GROUP=24 };
+struct MeshBounds {
+    short axis[3][2];
+    unsigned short first,last;
+};
+
+static void measure_groups(const struct Mesh *m,struct MeshBounds *bounds,unsigned capacity,int clustered){
+    int count=(m->faces_n+FACES_PER_GROUP-1)/FACES_PER_GROUP;
+    if((unsigned)count>capacity)return;
+    for(int g=0;g<count;g++){
+        struct MeshBounds b={{{32767,-32768},{32767,-32768},{32767,-32768}},65535,0};
+        int end=(g+1)*FACES_PER_GROUP;
+        if(end>m->faces_n)end=m->faces_n;
+        for(int i=g*FACES_PER_GROUP;i<end;i++)for(int j=0;j<3;j++){
+            unsigned original=m->faces[i].ids[j];
+            for(int lod=0;lod<=clustered;lod++){
+                unsigned id=lod?(unsigned)m->points[original].pad:original;
+                if(id<b.first)b.first=id;
+                if(id>b.last)b.last=id;
+                const struct Point *v=m->points+id;
+                const short xyz[3]={v->x,v->y,v->z};
+                for(int k=0;k<3;k++){
+                    if(xyz[k]<b.axis[k][0])b.axis[k][0]=xyz[k];
+                    if(xyz[k]>b.axis[k][1])b.axis[k][1]=xyz[k];
+                }
+            }
+        }
+        bounds[g]=b;
+    }
+}
+
+struct RigidStyle {uint32_t window;unsigned short tpage,clut;};
+struct TextureTile {unsigned short page,clut;unsigned char u,v;};
+struct PixelUpload {short x,y,w,h;unsigned short word;};
+struct PixelBatch {unsigned short sector,count,first,uploads;};
+#include "pixels.h"
+#include "block.h"
+#include "player_packed.h"
+struct FaceGroup {short nx,ny,nz;unsigned short start,count;int min_plane;};
+#include "rear_faces.h"
+#include "resident_batches.h"
+static const struct Mesh hero={car_points,car_faces,COUNT(car_points),COUNT(car_faces)};
+// GTE IR1/IR2 are signed 16-bit camera coordinates; MAC3 keeps full depth.
+struct Screen { short x,y; int depth;short vx,vy; };
+_Static_assert(sizeof(struct Screen)==12,"GTE projection output stride");
+struct Packet { DR_TWIN window; POLY_FT3 triangle; };
+#include "game_state.h"
+volatile struct State run;
+static int police_disabled,god_mode;
+// The SDK evaluates the same 4096 fixed-point angles for each wheel and
+// camera transform. Cache its exact results once during startup.
+static short angle_sines[1025];
+static void init_angles(void){
+    for(int i=0;i<=1024;i++)angle_sines[i]=isin(i);
+}
+static __attribute__((noinline)) int angle_sine(unsigned angle){
+    unsigned phase=angle&2047;
+    int value=angle_sines[phase>1024?2048-phase:phase];
+    return angle&2048?-value:value;
+}
+#define isin(a) angle_sine((unsigned)(a))
+#define icos(a) angle_sine((unsigned)(a)+1024)
+#include "wanted.h"
+static int engine_hp[3]={100,100,100},blast_tick[3],ignition_tick[3];
+static int traffic_models[2]={1,2};
+static uint8_t pad[2][34];
+#include "north_limits.h"
+struct CityEntry {unsigned short sector;unsigned char count,stored;};
+#include "city_cd.h"
+enum { VEHICLE_POINTS=1400, WORLD_POINTS=CITY_MAX_POINTS>NORTH_MAX_POINTS?CITY_MAX_POINTS:NORTH_MAX_POINTS,
+       ACTOR_POINTS=VEHICLE_POINTS>MAX_POINTS?VEHICLE_POINTS:MAX_POINTS };
+static struct Screen screen[WORLD_POINTS>ACTOR_POINTS?WORLD_POINTS:ACTOR_POINTS];
+// Reserve a CD staging tail so the largest reads still leave room for foreground primitives.
+static union {struct Packet draw_packets[4160];uint32_t cd_words[4160*sizeof(struct Packet)/4];} command_arena;
+#define packets command_arena.draw_packets
+static int body_cache_frame=-2,body_cache_end;
+// Preserve close depth ordering and separate the final background layers.
+enum { NEAR_BUCKETS=512, LAST_LAYERS=4, ORDER_SIZE=NEAR_BUCKETS+(BUCKETS-NEAR_BUCKETS-LAST_LAYERS)/4+LAST_LAYERS };
+static uint32_t order[ORDER_SIZE];
+static inline uint32_t *depth_tag(int bucket){
+    if(bucket<NEAR_BUCKETS)return order+bucket;
+    if(bucket>=BUCKETS-LAST_LAYERS)return order+ORDER_SIZE-(BUCKETS-bucket);
+    return order+NEAR_BUCKETS+((bucket-NEAR_BUCKETS)>>2);
+}
+// One DMA tag submits GP0(E2h) and the textured triangle in order.
+static inline void submit_textured(struct Packet *packet,int bucket,uint32_t window){
+    uint32_t *dma=packet->window.code;
+    packet->triangle.tag=window;
+    *dma=(8u<<24)|getaddr(depth_tag(bucket));
+    setaddr(depth_tag(bucket),dma);
+}
+_Static_assert(sizeof(POLY_FT3)==8*sizeof(uint32_t),"FT3 packet layout");
+_Static_assert(__builtin_offsetof(struct Packet,triangle)==__builtin_offsetof(struct Packet,window.code)+4,"contiguous commands");
+
+static DRAWENV draw[2];
+static DISPENV display[2];
+static unsigned char hud_packets[4096] __attribute__((aligned(4)));
+static DR_TWIN hud_window;
+static int support_floor_face,support_ceiling,support_depth,vehicle_floor_bucket;
+static int terrain_floor_x,terrain_floor_y,testing_terrain_floor;
+enum { TARGET_VBLANKS=2 }; // NTSC 60 Hz, 30 rendered frames per second.
+static int lower_detail,frame_pressure,heavy_frames;
+static int roster_drawing,traffic_mesh,rigid_actor,used,far_building_texture,active_building_slot,packet_limit=COUNT(packets);
+extern void setup_lens(int distance, int center_x, int center_y);
+extern void configure_view(const MATRIX *matrix);
+extern void project_batch(const struct Point*,struct Screen*,int);
+extern void project(const struct Point *points, struct Screen *screen, int count);
+
+static int roster_ids[3]={-1,-1,-1};
+static int handling_id(int owner){
+    static const unsigned char resident_models[]={10,19,5};
+    return roster_ids[owner]>=0?roster_ids[owner]:resident_models[owner];
+}
+#include "vehicle_dynamics.h"
+static int bound(int,int,int);
+#include "diagnostics.h"
+static void boot_stage(const char *label);
+static void boot_error(const char *label);
+#include "north_stream.h"
+#include "game_audio.h"
+#include "city_stream.h"
+#include "roster_specs.h"
+#include "damage.h"
+#include "landmarks.h"
+#include "water.h"
+#include "building_stream.h"
+#include "suspension.h"
+#include "world_collision.h"
+
+#include "city_map.h"
+#include "arrival.h"
+
+static int read_buttons(void) {
+    volatile PADTYPE *controller=(volatile PADTYPE *)pad[0];
+    int connected = controller->stat == 0 && controller->len >= 1;
+    return connected ? (uint16_t)~controller->btn : 0;
+}
+
+static void orbit_camera(int edge,int aiming_gun){
+    volatile PADTYPE *p=(volatile PADTYPE*)pad[0],*mouse=(volatile PADTYPE*)pad[1];
+    static int last;
+    int now=VSync(-1),dt=bound(now-last,1,8);last=now;
+    if(!p->stat && (p->type==PAD_ID_ANALOG || p->type==PAD_ID_ANALOG_STICK) && p->len>=3){
+        int x=p->rs_x-128,y=p->rs_y-128;
+        if(abs(x)>18)run.orbit_yaw=(run.orbit_yaw+x*dt/5)&4095;
+        if(abs(y)>18)run.orbit_pitch=bound(run.orbit_pitch-y*dt/10,aiming_gun?-520:-100,aiming_gun?520:320);
+    }
+    if(!mouse->stat && mouse->type==PAD_ID_MOUSE){
+        run.orbit_yaw=(run.orbit_yaw+mouse->x_mov*5)&4095;
+        run.orbit_pitch=bound(run.orbit_pitch-mouse->y_mov*2,aiming_gun?-520:-100,aiming_gun?520:320);
+    }
+    if(edge&PAD_R3)run.orbit_yaw=run.orbit_pitch=0;
+}
+
+
+static int chase_initialized,chase_last_heading,chase_x,chase_y,chase_time;
+static int chase_reverse,chase_reverse_ticks,chase_manual_until;
+
+static void chase_camera(int edge){
+    int now=VSync(-1),dt=bound(now-chase_time,1,6);
+    int turn=((run.heading-chase_last_heading+2048)&4095)-2048;
+    if(!chase_initialized || abs(run.x-chase_x)+abs(run.y-chase_y)>20*UNIT){
+        turn=0;chase_reverse=chase_reverse_ticks=0;chase_manual_until=now;
+        run.orbit_yaw=0;
+    }
+    chase_initialized=1;chase_last_heading=run.heading;
+    chase_x=run.x;chase_y=run.y;chase_time=now;
+    // Keep the camera's world bearing as the chassis turns underneath it.
+    run.orbit_yaw=(run.orbit_yaw-turn)&4095;
+    int before=run.orbit_yaw,pitch=run.orbit_pitch;
+    orbit_camera(edge,0);
+    if(before!=run.orbit_yaw || pitch!=run.orbit_pitch || (edge&PAD_R3))
+        chase_manual_until=now+15;
+    if(abs(run.speed)<3){chase_reverse_ticks=0;return;}
+    int reverse=run.speed<0;
+    if(reverse!=chase_reverse){
+        chase_reverse_ticks+=dt;
+        if(chase_reverse_ticks<10)return;
+        chase_reverse=reverse;
+    }
+    chase_reverse_ticks=0;
+    if(now<chase_manual_until)return;
+    int error=(((chase_reverse?2048:0)-run.orbit_yaw+2048)&4095)-2048;
+    int slack=abs(turn)>2?125:0;
+    int gap=abs(error)-slack;
+    if(gap>0){
+        int rate=bound(gap/23+1,1,20);
+        int step=bound(rate*dt,1,gap);
+        run.orbit_yaw=(run.orbit_yaw+(error<0?-step:step))&4095;
+    }
+}
+
+static int reverse_slide,slide_remaining,slide_rate;
+static int drive_remainder_x,drive_remainder_y,cornering_load;
+static void reset_tyre_motion(void){
+    drive_remainder_x=drive_remainder_y=cornering_load=0;
+    reverse_slide=0;
+    run.side_velocity=run.yaw_velocity=run.forward_fraction=run.sliding_wheels=0;
+    run.locked_wheels=run.spinning_wheels=0;
+}
+
+#define roster_id (roster_ids[run.vehicle_model])
+static void set_vehicle_gears(int id){
+    run.body_roll=run.roll_velocity=run.body_pitch=run.body_lift=0;run.wheel_mask=15;
+    if(id<0)id=handling_id(run.vehicle_model);
+    forward_gears=id>=0?car_specs[id].gears:5;
+    boost_flags=id>=0?car_specs[id].boost:2;
+    int top=(car_specs[id].top*5+2)/4;
+    init_gear_ratios(top,-bound(top*3/4,20,45));
+    if(run.gear>forward_gears)run.gear=forward_gears;
+    reset_tyre_motion();
+}
+static int wheel_steer;
+static int roll_delta(int forward,int radius){
+    // reVC ProcessWheelRotation, expressed in 4096 angle units per turn.
+    return -forward*652/radius;
+}
+
+// Integrate cornering torque around the outside tyre contact. Angles use
+// 4096 units per turn. Beyond wheel lift, gravity acts around the hull edge.
+static void chassis_motion(int lateral,int acceleration){
+    int id=handling_id(run.vehicle_model);
+    const struct Dynamics *d=dynamics+id;
+    int track=(contact_wheels[2].x-contact_wheels[0].x)/2;
+    int height=bound((roster_id>=0?roster_lift[id]:40)+d->com_z,8,d->height-2);
+    int angle=run.body_roll,velocity=run.roll_velocity;
+    int side=angle<0?-1:1,mag=abs(angle);
+    // The sprung body takes several ticks to transfer weight across the axles.
+    cornering_load+=(lateral-cornering_load)/6;
+    int moment=cornering_load*height/(track>0?track:1);
+    int spring_angle=bound(moment*19/d->spring,-72,72);
+    // The chassis can pivot around an outside tyre only after the inside
+    // suspension has used its droop. Steering force alone cannot lift it.
+    int inside=moment<0?3:12;
+    int unloaded=(run.wheel_mask && !(run.wheel_mask&inside)) ||
+                 track*abs(isin(mag))>=d->droop*4096;
+    int pivot=mag>=210 || (abs(moment)>=258 && unloaded);
+    if(!pivot){
+        velocity+=(spring_angle-angle)/8-velocity/2;
+        if(!lateral && mag<6 && abs(velocity)<3){angle=0;velocity=0;}
+    }else{
+        int sn=isin(mag),cs=icos(mag);
+        int lever=(mag<1024?height:d->height-height);
+        int restoring=(track*cs-lever*sn)>>12;
+        if(mag>=1024)restoring=(track*cs+lever*sn)>>12;
+        int load=mag<840?moment:0;
+        int pivot_side=mag<72 && abs(load)>=258?(load<0?-1:1):side;
+        int torque=load-pivot_side*restoring*256/track;
+        velocity+=bound(torque/10,-65,65)-velocity/12;
+    }
+    velocity=bound(velocity,-145,145);
+    int next=angle+velocity;
+    // Dissipate the normal impulse when a door or roof lands.
+    for(int stop=1024;stop<=2048;stop+=1024){
+        if((mag<stop && abs(next)>=stop) || (mag>=stop && abs(next)<stop)){
+            next=side*stop;
+            velocity=abs(velocity)<50?0:velocity/3;
+            break;
+        }
+    }
+    if(next>2048)next-=4096;
+    if(next< -2048)next+=4096;
+    run.body_roll=next;run.roll_velocity=velocity;
+    int sn=isin(next),cs=icos(next);
+    int radius=pivot?
+        (track*abs(sn)+(cs>=0?height:d->height-height)*abs(cs))>>12:height;
+    run.body_lift=bound(radius-height,0,d->height);
+    run.body_pitch+=(bound(acceleration*(256-d->antidive)/12,-100,100)-run.body_pitch)/3;
+    for(int i=0;i<4;i++){
+        int travel=supports[i].travel-((sn*contact_wheels[i].x)>>12)-run.body_lift;
+        if(cs<=0 || travel< -d->droop)run.wheel_mask&=~(1<<i);
+        supports[i].travel=run.travel[i]=bound(travel,-d->droop,d->bump);
+    }
+    run.wheel_mask&=~crash_damage[run.vehicle_model].missing;
+    run.grounded=__builtin_popcount((unsigned)run.wheel_mask);
+}
+
+// reVC ProcessWheel resolves impulses in the steered contact frame. Speeds
+// and linear impulses here are Q8 world units per simulation update.
+static int tyre_motion(int buttons,int steer,int stunt_steer,int *side_step,int *lateral_load){
+    int id=handling_id(run.vehicle_model);
+    const struct Dynamics *d=dynamics+id;
+    const struct CarSpec *spec=car_specs+id;
+    int mask=suspension_ready?run.wheel_mask:15;
+    mask&=~crash_damage[run.vehicle_model].missing;
+    int contacts=__builtin_popcount((unsigned)mask);
+    int driven=d->drive=='F'?10:d->drive=='R'?5:15;
+    int drive_count=__builtin_popcount((unsigned)driven);
+    int speed=run.speed*256+run.forward_fraction;
+    int side=run.side_velocity,yaw=run.yaw_velocity;
+    int pedal=!!(buttons&PAD_CROSS)-!!(buttons&PAD_SQUARE);
+    int braking=(speed>256 && pedal<0) || (speed< -256 && pedal>0);
+    int thrust=0;
+    if(!braking && pedal>0)thrust=forward_acceleration(run.gear,run.speed)*spec->accel;
+    if(!braking && pedal<0 && speed>gears[0].limit){
+        int reverse_limit=-gears[0].limit;
+        thrust=-spec->accel*((boost_flags&2)?2:1)*(reverse_limit+speed)/reverse_limit;
+    }
+    if(contacts<3 || (reverse_slide && steer*reverse_slide>d->steer_lock/2))
+        reverse_slide=0;
+    if(!reverse_slide && stunt_steer && contacts>=3 && speed<=-18*256){
+        reverse_slide=stunt_steer>0?-1:1;
+        slide_rate=bound((-speed/256)*3,44,112);
+        slide_remaining=2048;
+    }
+    thrust=thrust*(60+engine_hp[run.vehicle_model]*40/100)/100;
+    int fx=0,fy=0,torque=0,sliding=0,roll_grip=0;
+    run.locked_wheels=run.spinning_wheels=0;
+    for(int i=0;i<4 && contacts;i++){
+        if(!(mask&(1<<i)))continue;
+        int x=contact_wheels[i].x-d->com_x,y=contact_wheels[i].y-d->com_y;
+        int front=contact_wheels[i].y>0;
+        int sn=front?isin(steer):0,cs=front?icos(steer):4096;
+        int vx=side+y*yaw/652,vy=speed-x*yaw/652;
+        int right=-((vx*cs-vy*sn)>>12)/contacts;
+        int longitudinal=(vy*cs+vx*sn)>>12;
+        int bias=front?d->traction_bias:256-d->traction_bias;
+        int tyre_grip=d->grip;
+        int sand=supports[i].surface.kind==SAND;
+        if(sand)tyre_grip=tyre_grip*2/3;
+        else if(supports[i].surface.kind==GRASS)tyre_grip=tyre_grip*3/4;
+        int grip=tyre_grip*6*bias/(128*contacts);
+        if(reverse_slide)grip=grip*(front?2:3)/8;
+        struct CornerDamage mount=crash_damage[run.vehicle_model].corner[i];
+        grip=grip*(128-bound(abs(mount.x)+abs(mount.y),0,48))/128;
+        int sliding_before=run.sliding_wheels&(1<<i);
+        if(sliding_before)grip=grip*d->loss/256;
+        int locked=!front && (buttons&PAD_R1);
+        int forward=0;
+        if(thrust && (driven&(1<<i)) && !locked){
+            forward=thrust/drive_count;
+            right=bound(right,-grip,grip);
+        }else{
+            int brake=0;
+            if(locked)brake=grip*2;
+            else if(braking)
+                brake=spec->brake*2*(front?d->brake_bias:256-d->brake_bias)/contacts;
+            else if(!pedal)brake=bound(409600/d->mass,32,512)/contacts;
+            if(brake>grip && abs(longitudinal)>64)locked=1;
+            forward=locked?-longitudinal/contacts:bound(-longitudinal/contacts,-brake,brake);
+        }
+        if(sand && !locked){
+            int resistance=bound(32+abs(longitudinal)/64,32,384);
+            forward-=bound(longitudinal,-resistance,resistance)/contacts;
+        }
+        if(locked)run.locked_wheels|=1<<i;
+        unsigned squared=(unsigned)(right*right+forward*forward);
+        if(squared>(unsigned)(grip*grip)){
+            int magnitude=root_int(squared);
+            sliding|=1<<i;
+            if(!locked && thrust && (driven&(1<<i)) && abs(longitudinal)<10*256)run.spinning_wheels|=1<<i;
+            if(!sliding_before)grip=grip*d->loss/256;
+            right=right*grip/magnitude;forward=forward*grip/magnitude;
+        }
+        roll_grip+=(sliding_before || (sliding&(1<<i)))?tyre_grip*d->loss/256:tyre_grip;
+        int ix=(right*cs+forward*sn)>>12,iy=(forward*cs-right*sn)>>12;
+        fx+=ix;fy+=iy;
+        // reVC ProcessWheel removes part of the longitudinal impulse from
+        // the turning force according to the suspension anti-dive factor.
+        int anti=(locked || braking)?d->antidive:thrust?d->antidive/2:0;
+        int longitudinal_turn=forward*anti/256;
+        torque+=y*(ix-(longitudinal_turn*sn>>12))-x*(iy-(longitudinal_turn*cs>>12));
+    }
+    run.sliding_wheels=sliding;
+    int inertia=(spec->width*spec->width+spec->length*spec->length)/3;
+    yaw=bound(yaw+torque/(inertia/652+1),-96*256,96*256);
+    if(speed<0 && !reverse_slide && (mask&5) && (mask&10) && !(buttons&PAD_R1)){
+        int wheelbase=contact_wheels[1].y-contact_wheels[0].y;
+        if(wheelbase>0){
+            int tangent=(isin(steer)*4096)/icos(steer);
+            int reverse_yaw=(speed*tangent/4096)*652/wheelbase;
+            yaw+=(reverse_yaw-yaw)/3;
+        }
+    }
+    if(reverse_slide){
+        // Keep translational momentum through broadside instead of letting the
+        // tyres cancel it as soon as the driver releases the reverse pedal.
+        int rate=bound(slide_remaining/4,10,slide_rate);
+        yaw+=(reverse_slide*rate*256-yaw)/2;
+    }
+    int rotation=yaw/256;
+    if(reverse_slide){
+        slide_remaining-=reverse_slide*rotation;
+        if(slide_remaining<=12)reverse_slide=0;
+    }
+    run.yaw_velocity=yaw;
+    if(contacts)roll_grip/=contacts;
+    // Only the lateral impulse sustained by the actual turn loads the body.
+    // Initial front-tyre scrub can be large before the chassis begins to yaw.
+    int cornering=abs(run.speed)*abs(yaw)/652;
+    int load_limit=bound(cornering,0,roll_grip);
+    *lateral_load=bound(fx/2,-load_limit,load_limit);
+    side+=fx;speed+=fy;
+    // Express the same world velocity in the chassis axes after yaw.
+    int sn=isin(rotation),cs=icos(rotation);
+    run.side_velocity=bound((side*cs-speed*sn)>>12,-16000,16000);
+    int longitudinal=(speed*cs+side*sn)>>12;
+    run.speed=longitudinal/256;run.forward_fraction=longitudinal%256;
+    *side_step=run.side_velocity/256;
+    return rotation;
+}
+
+static void drive(int buttons) {
+    volatile PADTYPE *p=(volatile PADTYPE*)pad[0];
+    int stick=(!p->stat && (p->type==PAD_ID_ANALOG || p->type==PAD_ID_ANALOG_STICK))?p->ls_x-128:0;
+    int previous_speed=run.speed;
+    if(abs(run.body_roll)>=840){
+        run.buttons=buttons;run.speed-=bound(run.speed,-2,2);
+        int nx=run.x+(run.speed*isin(run.heading)>>12),ny=run.y+(run.speed*icos(run.heading)>>12);
+        sweep_car(&nx,&ny,run.heading,0);
+        run.x=nx;run.y=ny;suspension(nx,ny,0,NULL);chassis_motion(0,0);
+        return;
+    }
+    int previous_buttons=run.buttons;
+    run.buttons = buttons;
+    run.gear = select_gear(run.gear,run.speed);
+    if (run.gear>run.peak_gear) run.peak_gear=run.gear;
+    int turn=!!(buttons&PAD_RIGHT)-!!(buttons&PAD_LEFT);
+    const struct Dynamics *tune=dynamics+handling_id(run.vehicle_model);
+    int input=turn?turn*128:abs(stick)>18?stick:0;
+    // Either input can complete the handbrake-and-steering chord.
+    static int previous_lock;
+    int lock=abs(input)>=96?(input>0?1:-1):0;
+    int brake_chord=(buttons&PAD_R1) && (!(previous_buttons&PAD_R1) || lock!=previous_lock);
+    int lift_off=!(buttons&PAD_SQUARE) && ((previous_buttons&PAD_SQUARE) || lock!=previous_lock);
+    int initiate=lock && (brake_chord || lift_off);
+    previous_lock=lock;
+    int target=input*abs(input)*tune->steer_lock/(128*128);
+    wheel_steer+=bound(target-wheel_steer,target?-40:-64,target?40:64);
+    int old_heading=run.heading,side_step=0,lateral_load=0;
+    set_contact_wheels();
+    if(!suspension_ready)reset_tyre_motion();
+    int rotation=tyre_motion(buttons,wheel_steer,initiate?input:0,&side_step,&lateral_load);
+    run.heading=(old_heading+rotation)&4095;
+    // Keep sub-unit travel on each axis between ticks. Rounding each step
+    // independently pulls a slow car sideways on shallow diagonals.
+    int sn=isin(run.heading),cs=icos(run.heading);
+    drive_remainder_x+=run.speed*sn+side_step*cs;
+    drive_remainder_y+=run.speed*cs-side_step*sn;
+    int nx=run.x+(drive_remainder_x>>12),ny=run.y+(drive_remainder_y>>12);
+    drive_remainder_x&=4095;drive_remainder_y&=4095;
+    // A tyre can leave a ledge. An unloaded city cell must still hold the car.
+    struct GroundSample wheel_samples[4];
+    int supported=0,missing=0,has_surface=0;
+    for(int i=0;i<4;i++){
+        int wx=nx+((contact_wheels[i].x*cs+contact_wheels[i].y*sn)>>12);
+        int wy=ny+((contact_wheels[i].y*cs-contact_wheels[i].x*sn)>>12);
+        int ref=wheel_reference(i);
+        struct GroundSample ground=wheel_ground(i,wx,wy,ref);
+        packer_wheel_contact(wx,wy,ref,&ground);
+        wheel_samples[i]=ground;
+        has_surface|=ground.kind;
+        if(ground.kind && (detailed(wx,wy) || ground.height<=chassis_height+60))supported++;
+        else if(!detailed(wx,wy)){
+            int cell=city_id(wx>>12,wy>>12);
+            if(cell>=0 && city_index[cell].count && !cell_at(wx>>12,wy>>12))missing=1;
+        }
+    }
+    int on_chunk=!missing && (supported || !has_surface);
+    if(!on_chunk){
+        if(!missing)run.speed=0;
+        nx=run.x;ny=run.y;
+    }
+    int hits=run.solid_hits;
+    sweep_car(&nx,&ny,old_heading,rotation);
+    if(!on_chunk || hits!=run.solid_hits)reset_tyre_motion();
+    int forward=((nx-run.x)*isin(run.heading)+(ny-run.y)*icos(run.heading))>>12;
+    int phase=roll_delta(forward,tune->radius);
+    int axle_phase[2]={0,0};
+    for(int i=0;i<4;i++){
+        int front=i&1;
+        int step=phase;
+        if(run.locked_wheels&(1<<i))step=0;
+        else if(run.spinning_wheels&(1<<i))step=-717;
+        else if(rotation || wheel_steer){
+            int lateral=side_step+rotation*contact_wheels[i].y/652;
+            int speed=forward-rotation*contact_wheels[i].x/652;
+            if(front)speed=(speed*icos(wheel_steer)+lateral*isin(wheel_steer))>>12;
+            step=roll_delta(speed,tune->radius);
+        }
+        axle_phase[front]+=step;
+    }
+    run.front_roll=(run.front_roll+axle_phase[1]/2)&4095;
+    if(!(buttons&PAD_R1))run.rear_roll=(run.rear_roll+axle_phase[0]/2)&4095;
+
+    run.x=nx;run.y=ny;
+    int curb_loss=suspension(nx,ny,1,on_chunk && hits==run.solid_hits?wheel_samples:NULL);
+    chassis_motion(lateral_load,run.speed-previous_speed);
+    if(curb_loss){
+        run.hits++;
+        run.speed-=bound(run.speed,-curb_loss,curb_loss);
+    }
+    if (!run.stage && run.y > 27*UNIT) run.stage=1;
+    if (run.stage==1 && run.y < -24*UNIT) run.stage=2;
+}
+
+static int camera_heading,cam_s,cam_c,cam_x,cam_y,view_s,view_c,eye_height,pitch_s,pitch_c;
+#include "camera.h"
+#include "on_foot.h"
+#include "clip_browser.h"
+#include "combat.h"
+static MATRIX car_view,world_view;
+// Suspension reports rise/run in Q12. Convert to a rotation angle so
+// pitching off a ramp preserves wheelbase and panel lengths.
+static int slope_angle(int slope){
+    if(!slope)return 0;
+    int lo=0,hi=1024;
+    int magnitude=bound(abs(slope),0,32767);
+    while(hi-lo>1){
+        int mid=(lo+hi)/2;
+        if(isin(mid)*4096>magnitude*icos(mid))hi=mid;
+        else lo=mid;
+    }
+    return slope<0?-lo:lo;
+}
+static void view(int vehicle) {
+    // The pitch increases as the camera moves over the rear of the car.
+    MATRIX m={0};
+    int s=vehicle?view_s:cam_s, c=vehicle?view_c:cam_c;
+    m.m[0][0]=c; m.m[0][1]=-s;
+    m.m[1][0]=-(s*pitch_s>>12); m.m[1][1]=-(c*pitch_s>>12); m.m[1][2]=-pitch_c;
+    m.m[2][0]=s*pitch_c>>12; m.m[2][1]=c*pitch_c>>12; m.m[2][2]=-pitch_s;
+    int x=(vehicle==2?run.player_x:vehicle?run.x:0)-cam_x;
+    int y=(vehicle==2?run.player_y:vehicle?run.y:0)-cam_y;
+    int forward=(x*cam_s+y*cam_c)>>12;
+    int height=(vehicle==2?foot_height:vehicle?chassis_height:0)-eye_height;
+    m.t[0]=(x*cam_c-y*cam_s)>>12;
+    m.t[1]=(-pitch_s*forward-pitch_c*height)>>12;
+    m.t[2]=(pitch_c*forward-pitch_s*height)>>12;
+    if(vehicle==2 && run.death_until){
+        for(int i=0;i<3;i++){
+            int forward=m.m[i][1];m.m[i][1]=-m.m[i][2];m.m[i][2]=forward;
+            m.t[i]+=world_view.m[i][2]*10>>12;
+        }
+    }
+    if(!vehicle)world_view=m;
+    if(vehicle==1){
+        int roll=run.body_roll+slope_angle(roll_q12);
+        int pitch=run.body_pitch+slope_angle(pitch_q12);
+        int sr=isin(roll),cr=icos(roll),sp=isin(pitch),cp=icos(pitch);
+        for(int row=0;row<3;row++){
+            int x=m.m[row][0],y=m.m[row][1],z=m.m[row][2];
+            m.t[row]+=z*run.body_lift>>12;
+            m.m[row][0]=(x*cr+z*sr)>>12;
+            z=(z*cr-x*sr)>>12;
+            m.m[row][1]=(y*cp+z*sp)>>12;
+            m.m[row][2]=(z*cp-y*sp)>>12;
+        }
+        car_view=m;
+    }
+    configure_view(&m);
+}
+
+#define NEAR_PLANE 96
+
+#include "street_fx.h"
+struct Corner { struct Screen point; int u,v; };
+static void clip_large(const struct Screen*,const struct Screen*,const struct Screen*,const unsigned char*,const struct Face*,int,int);
+static void facade_tile_xy(int slot,int *x,int *y){
+    if(slot<24){*x=640+8*slot;*y=128;}
+    else if(slot<36){*x=976+8*((slot-24)%6);*y=128+32*((slot-24)/6);}
+    else {*x=960+8*((slot-36)%8);*y=448+32*((slot-36)/8);}
+}
+// Parallel facade layers need the same depth reference on both halves of a quad.
+// Intersect the camera axis with nearly front-facing planes at close range.
+static int facade_depth(const struct Screen *a,const struct Screen *b,const struct Screen *c,int average){
+    int ux=(b->vx-a->vx)>>2,uy=(b->vy-a->vy)>>2,uz=(b->depth-a->depth)>>2;
+    int vx=(c->vx-a->vx)>>2,vy=(c->vy-a->vy)>>2,vz=(c->depth-a->depth)>>2;
+    int nz=ux*vy-uy*vx,nx=uy*vz-uz*vy,ny=uz*vx-ux*vz;
+    if(!nz || abs(nx)>2*abs(nz) || abs(ny)>abs(nz))return average;
+    while(abs(nz)>32767){nx>>=1;ny>>=1;nz>>=1;}
+    int plane=a->depth+(nx*a->vx+ny*a->vy)/nz;
+    return bound(plane/4,bound(average-120,0,BUCKETS/2-1),average+120);
+}
+
+static struct RigidStyle wall_styles[9][16],floor_styles[9],facade_styles[10][2][17];
+static struct RigidStyle indexed_style(int x,int y,int px,int py,RECT window){
+    DR_TWIN command;
+    setTexWindow_T(&command,&window);
+    return (struct RigidStyle){command.code[0],getTPage(0,0,x,y),getClut(px,py)};
+}
+static void init_world_styles(void){
+    for(unsigned s=0;s<COUNT(floor_styles);s++){
+        floor_styles[s]=indexed_style(320+(s/4)*64,0,512+16*s,190,(RECT){8*(s%4),24,24,24});
+        for(int t=0;t<16;t++)wall_styles[s][t]=indexed_style(832+(s/4)*64,0,512+16*s,189,
+            (RECT){8*(s%4)+2*(t%4),16+2*(t/4),30,30});
+    }
+    for(int s=0;s<BUILDING_SLOTS;s++)for(int far=0;far<2;far++)for(int t=0;t<=16;t++){
+        int x=far?960+8*(s%8):512+32*s,y=far?448+32*(s/8):128;
+        RECT window={(x&63)/2,(y&255)/8,far?28:24,far?30:28};
+        if(t<16){
+            if(far){window.x+=t%4;window.y+=t/4;window.w=window.h=31;}
+            else{
+                int strip=2*s+t/8;
+                x=512+64*(strip/4);
+                window=(RECT){8*(strip%4)+2*(t%4),16+2*((t%8)/4),30,30};
+            }
+        }
+        facade_styles[s][far][t]=indexed_style(x,y,512+s*16,185,window);
+    }
+}
+
+// Integer projection can leave a one-pixel crack where a long road edge
+// meets two shorter ones. Give large deck faces a one-pixel raster overlap.
+static __attribute__((noinline)) void seal_deck_edge(POLY_FT3 *p){
+    int sx=p->x0+p->x1+p->x2,sy=p->y0+p->y1+p->y2;
+    if(abs(p->x0-p->x1)+abs(p->x1-p->x2)<24 || abs(p->y0-p->y1)+abs(p->y1-p->y2)<8)return;
+    if(abs(p->x0)>500 || abs(p->x1)>500 || abs(p->x2)>500 ||
+       p->y0< -120 || p->y1< -120 || p->y2< -120 || p->y0>380 || p->y1>380 || p->y2>380)return;
+    // Stretch perpendicular to the longest edge. On a thin triangle both
+    // end vertices can lie on the same side of that edge as the centroid
+    // in screen Y, so expanding the bounding box alone can leave a slit.
+    int x[]={p->x0,p->x1,p->x2},y[]={p->y0,p->y1,p->y2};
+    int edge=0,span=0;
+    for(int i=0;i<3;i++){
+        int j=(i+1)%3,length=abs(x[j]-x[i])+abs(y[j]-y[i]);
+        if(length>span){edge=i;span=length;}
+    }
+    int j=(edge+1)%3,k=(edge+2)%3,dx=x[j]-x[edge],dy=y[j]-y[edge];
+    int side=dx*(y[k]-y[edge])-dy*(x[k]-x[edge]);
+    int nx=0,ny=0;
+    if(abs(dx)>=abs(dy))ny=((dx>0)==(side>0))?2:-2;
+    else nx=((dy>0)==(side>0))?-2:2;
+    for(int i=0;i<3;i++){
+        x[i]+=(3*x[i]>sx)-(3*x[i]<sx)+(i==k?nx:-nx);
+        y[i]+=(3*y[i]>sy)-(3*y[i]<sy)+(i==k?ny:-ny);
+    }
+    p->x0=x[0];p->x1=x[1];p->x2=x[2];
+    p->y0=y[0];p->y1=y[1];p->y2=y[2];
+}
+
+static inline void textured_face(struct Packet *packet,int bucket,const struct Screen *a,const struct Screen *b,
+                                 const struct Screen *c,const struct Face *face,struct RigidStyle style,
+                                 unsigned rgb,int semi,int half_uv){
+    POLY_FT3 *p=&packet->triangle;
+    unsigned color=(semi?0x26000000u:0x24000000u)|(rgb&255)*0x010101u;
+    __builtin_memcpy(&p->r0,&color,4);
+    __builtin_memcpy(&p->x0,a,4);__builtin_memcpy(&p->x1,b,4);__builtin_memcpy(&p->x2,c,4);
+    if(face->tex==54)seal_deck_edge(p);
+    unsigned short uv0,uv1,uv2;
+    __builtin_memcpy(&uv0,face->uv,2);__builtin_memcpy(&uv1,face->uv+2,2);__builtin_memcpy(&uv2,face->uv+4,2);
+    if(half_uv){uv0=(uv0&0xfefe)>>1;uv1=(uv1&0xfefe)>>1;uv2=(uv2&0xfefe)>>1;}
+    unsigned pair0=((unsigned)style.clut<<16)|uv0,pair1=((unsigned)style.tpage<<16)|uv1;
+    __builtin_memcpy(&p->u0,&pair0,4);__builtin_memcpy(&p->u1,&pair1,4);__builtin_memcpy(&p->u2,&uv2,2);
+    submit_textured(packet,bucket,style.window);
+}
+// Land under the boardwalk draws after water and before the paved surface.
+static int near_paved_ground;
+static inline int coastal_bucket(int z){
+    if(!near_paved_ground)return bound(z+24,1,BUCKETS/2-1);
+    // Pavement needs a local depth bias. Sending the lawn to the background
+    // lets distant bridge piers paint over the bank beside the camera.
+    return bound(z+96,1,BUCKETS/2-1);
+}
+
+#include "construction_lod.h"
+static int building_above_cover;
+static int building_floor_z=-32768;
+static int close_architecture(const struct Face *f,int z){
+    return run.on_foot && building_floor_z!=-32768 && z<12*UNIT && (f->tex==254 || f->tex==253);
+}
+static inline int below_car(const struct Point *a,const struct Point *b,const struct Point *c){
+    return a->z<=building_floor_z && b->z<=building_floor_z && c->z<=building_floor_z;
+}
+static int covered_material(unsigned tex){
+    return tex==48?57:tex==49?253:254;
+}
+
+static inline int material_single_sided(const struct Face *f){
+    return f->tex==58 || (f->tex==254 && (f->shade&64)) || (f->tex==251 && (f->shade&32)) ||
+           (f->tex==253 && (f->shade==123 || f->shade==122));
+}
+
+static inline int cabin_lining(const struct Face *f){
+    return f->tex==CAR_SOLID_TILE && f->uv[0]==1 && f->uv[1]==1 && (f->shade==23 || f->shade==30);
+}
+
+// Long cabin panels sit behind the door skin. Sorting by their centroid
+// can paint one triangle over the door when the camera looks down the side.
+static inline int lining_bucket(const struct Screen *a,const struct Screen *b,const struct Screen *c){
+    int far=a->depth>b->depth?a->depth:b->depth;
+    if(c->depth>far)far=c->depth;
+    return bound(far/4+3,0,BUCKETS/2-1);
+}
+
+static __attribute__((noinline)) void emit_triangle(const struct Screen *a,const struct Screen *b,const struct Screen *c,
+                   const unsigned char *uv,const struct Face *f,int ground,int single_sided,int guard) {
+    int ax=a->x,bx=b->x,cx=c->x;
+    int ay=a->y,by=b->y,cy=c->y;
+    if ((ax<0 && bx<0 && cx<0) || (ax>=320 && bx>=320 && cx>=320) ||
+        (ay<0 && by<0 && cy<0) || (ay>=240 && by>=240 && cy>=240)) return;
+    if(guard && (unsigned)(ax|ay|bx|by|cx|cy)>511 && (abs(ax-bx)>1023 || abs(ax-cx)>1023 || abs(bx-cx)>1023 ||
+                 abs(ay-by)>511 || abs(ay-cy)>511 || abs(by-cy)>511 ||
+                 ax<=-1023 || bx<=-1023 || cx<=-1023 || ax>=1023 || bx>=1023 || cx>=1023 ||
+                 ay<=-1023 || by<=-1023 || cy<=-1023 || ay>=1023 || by>=1023 || cy>=1023)){
+        clip_large(a,b,c,uv,f,ground,single_sided);return;
+    }
+    int area=(bx-ax)*(cy-ay)-(by-ay)*(cx-ax);
+    if (!area || ((single_sided || material_single_sided(f)) && area>0)) return;
+    int bucket=(a->depth+b->depth+c->depth)/12;
+    if(cabin_lining(f))bucket=lining_bucket(a,b,c);
+    if(f->tex==254 && bucket>24 && bucket<1000 && !close_architecture(f,bucket*4)){
+        bucket=facade_depth(a,b,c,bucket);
+        if(f->shade&32)bucket=bound(bucket-12,0,BUCKETS/2-1);
+    }
+    if(bucket>=BUCKETS/2 && f->tex!=46 && f->tex!=52 && !(f->tex>=60 && f->tex<64) && !(f->tex==253 && (f->shade==125 || f->shade==124))) return;
+    if((ground && f->tex!=252) || (f->tex==251 && (f->shade&16)) || (f->tex==253 && f->shade==126))bucket+=BUCKETS/2;
+    // Paint the supporting terrain before the retail road and pavement overlays.
+    // Deck faces share their elevation with actor feet. Bias their local pieces
+    // away from the camera by one wheelbase so tyres and shoes stay on top.
+    if(eye_height>3*UNIT && ((f->tex==251 && (f->shade&64)) || (f->tex==253 && f->shade==122)))bucket=bound(bucket+96,1,BUCKETS/2-1);
+    if(f->tex==54)bucket=bound(bucket+40,1,BUCKETS/2-1);
+    if(f->tex>=120 && f->tex<124)bucket=BUCKETS-181+bound(bucket>>6,0,95);
+    if(f->tex==55)bucket=BUCKETS-210+bound(bucket/32,0,24);
+    if(f->tex==51 || f->tex==59 || (ground && f->tex==NORTH_GRASS))
+        bucket=coastal_bucket((a->depth+b->depth+c->depth)/12)+((f->tex==59 && (f->shade&128))?BUCKETS/2:0);
+    if(f->tex==57 || (f->tex==251 && (f->shade&16)) || (f->tex==253 && f->shade==126))
+        bucket=BUCKETS-700+bound(((a->depth+b->depth+c->depth)/12)>>3,0,170);
+    if((f->tex==250 || f->tex==253) && f->shade==127)bucket=BUCKETS-300;
+    if(f->tex==52 || (f->tex==253 && f->shade==125))bucket=BUCKETS-1;
+    if((f->tex==253 && f->shade==124) || (f->tex>=60 && f->tex<64))bucket=BUCKETS-515+bound(bucket/6,0,510);
+    if(support_floor_face && (building_floor_z!= -32768 || f->tex==252 || f->tex==59 || f->tex==54)){
+        if(bucket<vehicle_floor_bucket)bucket=vehicle_floor_bucket;
+    }
+    if(roster_drawing || traffic_mesh==2){
+        // Keep two-sided trim visible, but let an exterior face win ties
+        // with its inner lining in the PS1 ordering table.
+        if(area>0)bucket=bound(bucket+8,0,BUCKETS-1);
+        else if(f->shade&128)bucket=bound(bucket-3,0,BUCKETS-1);
+    }
+    if(traffic_mesh==1 && (f->shade&128))bucket=bound(bucket-14,0,BUCKETS-1);
+    if(used>=packet_limit)return;
+    struct Packet *packet=packets+used++;
+    POLY_FT3 *p=&packet->triangle;
+    int tex=f->tex;
+    if(tex>=48 && tex<=50){
+        tex=covered_material(tex);
+        if(building_above_cover)bucket=BUCKETS-8;
+    }
+    if(tex==253 || (tex==250 && !f->shade)){
+        POLY_F3 *flat=(POLY_F3*)p;setPolyF3(flat);
+        if(roster_drawing && f->uv[4]==231)setSemiTrans(flat,1);
+        setRGB0(flat,(f->uv[0]*street_shade)>>7,(f->uv[1]*street_shade)>>7,(f->uv[2]*street_shade)>>7);
+        __builtin_memcpy(&flat->x0,a,4);__builtin_memcpy(&flat->x1,b,4);__builtin_memcpy(&flat->x2,c,4);addPrim(depth_tag(bucket),flat);return;
+    }
+    setPolyFT3(p); int shade=((traffic_mesh || roster_drawing)?(f->shade&127):f->shade)*street_shade>>7;setRGB0(p,shade,shade,shade);
+    __builtin_memcpy(&p->x0,a,4);__builtin_memcpy(&p->x1,b,4);__builtin_memcpy(&p->x2,c,4);
+    setUV3(p,uv[0],uv[1],uv[2],uv[3],uv[4],uv[5]);
+    RECT window;
+    if(tex==46){
+        unsigned sprite=site_sprites[f->shade];
+        const struct TextureTile *tile=skyline_tiles+(sprite>>5);
+        int row=(sprite>>2)&7;
+        int x=tile->u+16*(sprite&3),y=tile->v+8*row;
+        p->tpage=tile->page;p->clut=skyline_cluts[sprite>>5][row];
+        setRGB0(p,street_shade,street_shade,street_shade);
+        window=(RECT){x>>3,y>>3,31,31};
+        setTexWindow_T(&packet->window,&window);
+        submit_textured(packet,BUCKETS-250+bound(bucket>>4,0,60),packet->window.code[0]);return;
+    }
+    if(tex==52){
+        const struct RigidStyle *style=ground_styles+f->shade;
+        setRGB0(p,street_shade,street_shade,street_shade);
+        p->tpage=style->tpage;p->clut=style->clut;submit_textured(packet,bucket,style->window);return;
+    }
+    if(tex>=112 && tex<=114){
+        p->tpage=getTPage(2,0,64+64*(tex-112),256);
+        submit_textured(packet,bucket,0xe2000000);return;
+    }
+    if(rigid_styles[tex].window){
+        const struct RigidStyle *style=rigid_styles+tex;
+        p->tpage=style->tpage;p->clut=style->clut;
+        submit_textured(packet,bucket,style->window);return;
+    }
+    if(tex==56){
+        int x=960+8*(active_building_slot%8),y=448+32*(active_building_slot/8);
+        p->tpage=getTPage(0,0,x,y);p->clut=getClut(512+16*active_building_slot,185);
+        setRGB0(p,street_shade,street_shade,street_shade);
+        window=(RECT){(x&63)/2,(y&255)/8,28,28};
+    }else if(tex>=60 && tex<64){
+        int slot=f->shade,x,y;facade_tile_xy(slot,&x,&y);
+        setRGB0(p,street_shade,street_shade,street_shade);
+        p->tpage=getTPage(0,0,x,y);p->clut=getClut(512+16*(slot%20),164+slot/20);
+        window=(RECT){(x&63)/2,(y&255)/8,28,28};
+    }else if(tex==254 || tex==57 || tex==51){
+        int light=(f->shade&16)?street_shade*3/4:street_shade;
+        setRGB0(p,light,light,light);
+        const struct RigidStyle *style=&facade_styles[active_building_slot][far_building_texture][f->shade&128?16:(f->shade&15)];
+        if(far_building_texture)setUV3(p,uv[0]>>1,uv[1]>>1,uv[2]>>1,uv[3]>>1,uv[4]>>1,uv[5]>>1);
+        if(f->shade&16)setSemiTrans(p,1);
+        p->clut=style->clut;p->tpage=style->tpage;submit_textured(packet,bucket,style->window);return;
+    }else if(tex==54 || tex==252 || tex==58 || tex==59){
+        if(tex==54)seal_deck_edge(p);
+        const struct RigidStyle *style=road_styles+(f->shade&127);
+        setRGB0(p,street_shade,street_shade,street_shade);
+        p->tpage=style->tpage;p->clut=style->clut;
+        submit_textured(packet,bucket,style->window);return;
+    }else if(tex==251){
+        int slot=f->shade&15;
+        setRGB0(p,street_shade,street_shade,street_shade);
+        p->tpage=getTPage(0,0,832+(city_tex_slot/4)*64,0);
+        p->clut=getClut(512+16*city_tex_slot,189);
+        window=(RECT){8*(city_tex_slot%4)+2*(slot%4),16+2*(slot/4),30,30};
+    }else if(tex==250 || tex==253){
+        p->tpage=getTPage(0,0,320+(city_tex_slot/4)*64,0);
+        p->clut=getClut(512+16*city_tex_slot,190);window=(RECT){8*(city_tex_slot%4),24,24,24};
+    }else return;
+    setTexWindow_T(&packet->window,&window);
+    submit_textured(packet,bucket,packet->window.code[0]);
+}
+
+// The PS1 GPU discards triangles wider than 1023 or taller than 511 pixels.
+// Clip exceptional near-camera faces before submitting them. Reproject from
+// camera space because the GTE's screen XY registers have already saturated.
+struct RasterCorner {int x,y,z,u,v;};
+// Clip outside the viewport so fixed-point intersections still cover the last raster row.
+enum { CLIP_MARGIN=8 };
+static int viewport_distance(struct RasterCorner p,int side){
+    switch(side){
+        case 0:return 170*p.x+(160+CLIP_MARGIN)*p.z;
+        case 1:return (160+CLIP_MARGIN)*p.z-170*p.x;
+        case 2:return 170*p.y+(110+CLIP_MARGIN)*p.z;
+        default:return (130+CLIP_MARGIN)*p.z-170*p.y;
+    }
+}
+static void clip_large(const struct Screen *a,const struct Screen *b,const struct Screen *c,
+                       const unsigned char *uv,const struct Face *f,int ground,int sided){
+    const struct Screen *points[]={a,b,c};
+    struct RasterCorner poly[2][8];int count=3,src=0;
+    for(int i=0;i<3;i++){
+        const struct Screen *p=points[i];
+        poly[0][i]=(struct RasterCorner){p->vx,p->vy,p->depth,uv[2*i],uv[2*i+1]};
+    }
+    for(int side=0;side<4 && count;side++){
+        int n=0;struct RasterCorner prev=poly[src][count-1];
+        int d=viewport_distance(prev,side);
+        for(int i=0;i<count;i++){
+            struct RasterCorner cur=poly[src][i];int e=viewport_distance(cur,side);
+            if((d<0 && e>0) || (d>0 && e<0)){
+                // Canonical endpoint order gives adjoining faces the same
+                // rounded viewport intersection in either winding.
+                struct RasterCorner inside=d>0?prev:cur,outside=d>0?cur:prev;
+                unsigned start=d>0?d:e,span=start+(d<0?-d:-e);
+                while(span>0xfffffu){start>>=1;span>>=1;}
+                int t=(start<<12)/span;
+                poly[1-src][n++]=(struct RasterCorner){
+                    inside.x+((outside.x-inside.x)*t>>12),inside.y+((outside.y-inside.y)*t>>12),
+                    inside.z+((outside.z-inside.z)*t>>12),inside.u+((outside.u-inside.u)*t>>12),
+                    inside.v+((outside.v-inside.v)*t>>12)};
+            }
+            if(e>=0)poly[1-src][n++]=cur;
+            prev=cur;d=e;
+        }
+        count=n;src=1-src;
+    }
+    struct Screen screen_poly[8];
+    for(int i=0;i<count;i++){
+        struct RasterCorner p=poly[src][i];
+        screen_poly[i]=(struct Screen){bound(160+170*p.x/p.z,-CLIP_MARGIN,320+CLIP_MARGIN),
+            bound(110+170*p.y/p.z,-CLIP_MARGIN,240+CLIP_MARGIN),p.z,p.x,p.y};
+    }
+    for(int i=2;i<count;i++){
+        struct RasterCorner *v=poly[src];
+        unsigned char coords[]={v[0].u,v[0].v,v[i-1].u,v[i-1].v,v[i].u,v[i].v};
+        emit_triangle(screen_poly,screen_poly+i-1,screen_poly+i,coords,f,ground,sided,0);
+    }
+}
+static int clamp_screen(int v) {
+    return v < -1023 ? -1023 : v > 1023 ? 1023 : v;
+}
+
+// Subdivide nearby road faces in camera space before the GPU's affine UV
+// interpolation. The greatest depth difference produces the greatest error.
+static void surface_triangle(const struct Screen *a,const struct Screen *b,const struct Screen *c,
+                          const unsigned char *uv,const struct Face *f,int level){
+    if((a->x<0 && b->x<0 && c->x<0) || (a->x>=320 && b->x>=320 && c->x>=320) ||
+       (a->y<0 && b->y<0 && c->y<0) || (a->y>=240 && b->y>=240 && c->y>=240))return;
+    if(!level || (roster_drawing && abs(a->x-b->x)<=5 && abs(b->x-c->x)<=5 &&
+        abs(c->x-a->x)<=5 && abs(a->y-b->y)<=5 && abs(b->y-c->y)<=5 && abs(c->y-a->y)<=5)){
+        emit_triangle(a,b,c,f->tex==253?f->uv:uv,f,f->tex==252,0,1);return;
+    }
+    const struct Screen *v[]={a,b,c};int i=0;
+    if(abs(b->depth-c->depth)>abs(a->depth-b->depth))i=1;
+    if(abs(c->depth-a->depth)>abs(v[i]->depth-v[(i+1)%3]->depth))i=2;
+    int j=(i+1)%3,k=(j+1)%3;
+    const struct Screen *p=v[i],*q=v[j];int z=(p->depth+q->depth)/2;
+    // Flat paint has no affine texture error. Split large panels for depth
+    // sorting and reserve fine subdivision for textured trim.
+    int pixels=f->tex==253?20:lower_detail?10:5;
+    int split=close_architecture(f,z) ? abs(p->depth-q->depth)>20 && (abs(p->x-q->x)>8 || abs(p->y-q->y)>8) : roster_drawing ?
+        abs(p->depth-q->depth)>18 && (abs(p->x-q->x)>pixels || abs(p->y-q->y)>pixels) :
+        abs(p->depth-q->depth)>(f->tex==54?z/6:z/2) && (abs(p->x-q->x)>28 || abs(p->y-q->y)>20);
+    if(split){
+        int x=(p->vx+q->vx)/2,y=(p->vy+q->vy)/2;
+        int sx=clamp_screen(160+170*x/z),sy=clamp_screen(110+170*y/z);
+        // Split along the rasterized edge so a neighbouring unsplit polygon
+        // meets this one even when GTE projection rounded the endpoints.
+        if(f->tex==54 && abs(p->x)<1023 && abs(q->x)<1023 && abs(p->y)<1023 && abs(q->y)<1023){
+            int sum=p->depth+q->depth;
+            sx=(p->x*p->depth+q->x*q->depth)/sum;
+            sy=(p->y*p->depth+q->y*q->depth)/sum;
+        }
+        struct Screen mid={sx,sy,z,x,y};
+        int u=(uv[2*i]+uv[2*j]+1)/2,w=(uv[2*i+1]+uv[2*j+1]+1)/2;
+        unsigned char left[]={uv[2*i],uv[2*i+1],u,w,uv[2*k],uv[2*k+1]};
+        unsigned char right[]={u,w,uv[2*j],uv[2*j+1],uv[2*k],uv[2*k+1]};
+        surface_triangle(p,&mid,v[k],left,f,level-1);surface_triangle(&mid,q,v[k],right,f,level-1);return;
+    }
+    emit_triangle(a,b,c,f->tex==253?f->uv:uv,f,f->tex==252,0,1);
+}
+static struct Corner edge_crossing(struct Corner a,struct Corner b) {
+    // Neighbouring triangles visit their shared edge in opposite directions.
+    // Use one rounding direction so the clipped endpoints coincide.
+    if(a.point.depth>b.point.depth){struct Corner tmp=a;a=b;b=tmp;}
+    int mix=(NEAR_PLANE-a.point.depth)*4096/(b.point.depth-a.point.depth);
+    int vx=a.point.vx+((b.point.vx-a.point.vx)*mix>>12);
+    int vy=a.point.vy+((b.point.vy-a.point.vy)*mix>>12);
+    struct Corner r={{clamp_screen(160+vx*170/NEAR_PLANE),
+                      clamp_screen(110+vy*170/NEAR_PLANE),NEAR_PLANE,vx,vy},
+                     a.u+((b.u-a.u)*mix>>12),a.v+((b.v-a.v)*mix>>12)};
+    return r;
+}
+
+// The car body occupies a contiguous packet span. Keep its first and last
+// command in each depth bucket so the next frame can splice in fresh scenery.
+struct BodyBucket {short head,tail;};
+static struct BodyBucket body_buckets[NEAR_BUCKETS];
+static int body_low,body_high;
+// NCLIP computes the signed screen area from three packed GTE coordinates.
+static inline int screen_area(const struct Screen *a,const struct Screen *b,const struct Screen *c){
+    int area;
+    __asm__ volatile(
+        "lwc2 $12, 0(%1)\n"
+        "lwc2 $13, 0(%2)\n"
+        "lwc2 $14, 0(%3)\n"
+        "nop\nnop\n.word 0x4a140006\n"
+        ".word 0x4808c000\n" // mfc2 t0, MAC0
+        "nop\nmove %0, $8"
+        : "=r"(area) : "r"(a),"r"(b),"r"(c) : "$8","memory");
+    return area;
+}
+static inline __attribute__((always_inline)) void draw_rigid_faces(const struct Mesh *m,const unsigned short *indices,int count,int sided,int ground,int detailed_car){
+    int light=street_shade;
+    for(int i=0;i<count && used<packet_limit;i++){
+        const struct Face *f=m->faces+(indices?indices[i]:i);
+        const struct Screen *a=screen+f->ids[0],*b=screen+f->ids[1],*c=screen+f->ids[2];
+        int ax=a->x,ay=a->y,bx=b->x,by=b->y,cx=c->x,cy=c->y;
+        int area=screen_area(a,b,c);
+        if(!area || (sided && area>0))continue;
+        if((ax<0 && bx<0 && cx<0) || (ax>=320 && bx>=320 && cx>=320) ||
+           (ay<0 && by<0 && cy<0) || (ay>=240 && by>=240 && cy>=240))continue;
+        int z=(a->depth+b->depth+c->depth)/12;
+        int bucket=z;
+        if(ground)bucket=f->tex==NORTH_GRASS?coastal_bucket(z):z+BUCKETS/2;
+        if(detailed_car>=2){
+            if(area>0)bucket+=8;
+            else if(f->shade&128)bucket=bound(bucket-3,0,BUCKETS-1);
+        }else if(detailed_car && (f->shade&128))bucket=bound(bucket-14,0,BUCKETS-1);
+        struct Packet *packet=packets+used++;
+        if(m==&hero && cabin_lining(f))bucket=lining_bucket(a,b,c);
+        if(f->tex==253){
+            POLY_F3 *p=(POLY_F3*)&packet->triangle;setPolyF3(p);
+            if(detailed_car==2 && f->uv[4]==231)setSemiTrans(p,1);
+            setRGB0(p,f->uv[0]*light>>7,f->uv[1]*light>>7,f->uv[2]*light>>7);
+            __builtin_memcpy(&p->x0,a,4);__builtin_memcpy(&p->x1,b,4);__builtin_memcpy(&p->x2,c,4);addPrim(depth_tag(bucket),p);
+        }else{
+            int k=(detailed_car?(f->shade&127):f->shade)*light>>7;
+            struct RigidStyle style=detailed_car==2?
+                (struct RigidStyle){0xe2000000u,getTPage(2,0,64+64*(f->tex-112),256),0}:rigid_styles[f->tex];
+            textured_face(packet,bucket,a,b,c,f,style,k,0,0);
+        }
+    }
+}
+static const struct FaceGroup *traffic_groups;
+static int traffic_group_count,traffic_eye[3];
+static inline __attribute__((always_inline)) void draw_rigid_groups(const struct Mesh *mesh,const unsigned short *indices,const struct FaceGroup *g,int n,int x,int y,int z,int allowance,int detailed_car){
+    // Each component of the true unit normal differs by at most 32/256.
+    int error=32*(abs(x)+abs(y)+abs(z))+allowance*256;
+    for(int i=0;i<n;i++,g++){
+        if(g->nx*x+g->ny*y+g->nz*z+error<g->min_plane)continue;
+        struct Mesh part=*mesh;
+        if(!indices)part.faces+=g->start;
+        draw_rigid_faces(&part,indices?indices+g->start:0,g->count,1,0,detailed_car);
+    }
+}
+struct WheelPose {
+    const struct Wheel *layout;
+    MATRIX view;
+    int front,rear,steer,player,owner;
+};
+static struct WheelPose rolling;
+static int ambient_travel[4];
+
+// CPU-only workspace. GPU packets and CD/SPU DMA buffers stay in main RAM.
+union RenderScratch {
+    MATRIX wheel_matrix;
+    struct Screen corners[8];
+};
+_Static_assert(sizeof(union RenderScratch)<=1024,"PS1 scratchpad capacity");
+#define RENDER_SCRATCH ((union RenderScratch *)0x1f800000u)
+
+static int projected_depth_safe(const struct Screen *points,int count,int near){
+    for(int i=0;i<count;i++){
+        const struct Screen *p=points+i;
+        if(p->depth<near || p->depth>=BUCKETS*2 ||
+           p->x< -340 || p->x>680 || p->y< -135 || p->y>374)return 0;
+    }
+    return 1;
+}
+
+static int car_bounds_safe(void){
+    // Enclose all three vehicles, suspension travel, steering and damage.
+    static const struct Point box[8]={
+        {-132,-230,-72,0},{132,-230,-72,0},{-132,230,-72,0},{132,230,-72,0},
+        {-132,-230,128,0},{132,-230,128,0},{-132,230,128,0},{132,230,128,0}
+    };
+    configure_view(&rolling.view);
+    project_batch(box,RENDER_SCRATCH->corners,8);
+    return projected_depth_safe(RENDER_SCRATCH->corners,8,NEAR_PLANE);
+}
+
+static void project_wheel_points(const struct Point *points,void (*transform)(const struct Point*,struct Screen*,int)){
+    for(int i=0;i<4;i++){
+        const struct Wheel *w=rolling.layout+i;
+        int front=w->y>0,phase=front?rolling.front:rolling.rear;
+        int corner=(w->x>0?2:0)+front;
+        const struct VehicleDamage *damage=crash_damage+rolling.owner;
+        if(damage->missing&(1u<<corner)){
+            int age=bound(run.frames-damage->released[corner],0,60);
+            if(age>=60){
+                memset(screen+w->first,0,w->count*sizeof(*screen));
+                continue;
+            }
+            int distance=age*(120-age)/18;
+            int side=w->x+(w->x>0?distance:-distance),along=w->y+distance/2;
+            int s=isin(damage->heading[corner]),c=icos(damage->heading[corner]);
+            int wx=damage->origin_x[corner]+((side*c+along*s)>>12);
+            int wy=damage->origin_y[corner]+((along*c-side*s)>>12);
+            int wz=damage->base_z[corner]+RADIUS+(age<12?age*(12-age)/2:0);
+            MATRIX m=world_view;
+            int spin=age*155,sc=icos(spin),ss=isin(spin);
+            for(int row=0;row<3;row++){
+                int x=m.m[row][0],y=m.m[row][1],z=m.m[row][2];
+                int forward=(x*s+y*c)>>12;
+                m.m[row][0]=(x*c-y*s)>>12;
+                m.m[row][1]=(forward*sc+z*ss)>>12;
+                m.m[row][2]=(z*sc-forward*ss)>>12;
+                m.t[row]+=((x*wx+y*wy+z*wz)>>12)-
+                    ((m.m[row][0]*w->x+m.m[row][1]*w->y+m.m[row][2]*w->z)>>12);
+            }
+            configure_view(&m);
+            project(points+w->first,screen+w->first,w->count);
+            continue;
+        }
+        int cs=icos(phase),sn=isin(phase),steer=front?rolling.steer:0;
+        struct CornerDamage mount=crash_damage[rolling.owner].corner[(w->x>0?2:0)+front];
+        int ct=icos(steer),st=isin(steer);
+        int travel=rolling.player?supports[(rolling.layout==wheels)?i:(w->x>0?2:0)+front].travel:ambient_travel[i];
+        MATRIX *m=&RENDER_SCRATCH->wheel_matrix;
+        *m=rolling.view;
+        for(int row=0;row<3;row++){
+            int x=m->m[row][0],y=m->m[row][1],z=m->m[row][2];
+            int sy=(x*st+y*ct)>>12;
+            m->m[row][0]=(x*ct-y*st)>>12;
+            m->m[row][1]=(sy*cs+z*sn)>>12;
+            m->m[row][2]=(z*cs-sy*sn)>>12;
+            m->t[row]+=((x-m->m[row][0])*w->x+(y-m->m[row][1])*w->y+(z-m->m[row][2])*w->z+z*travel+x*mount.x+y*mount.y)>>12;
+        }
+        configure_view(m);
+        transform(points+w->first,screen+w->first,w->count);
+    }
+}
+
+static void project_wheels(const struct Point *points,void (*transform)(const struct Point*,struct Screen*,int)){
+    configure_view(&rolling.view);
+    transform(points,screen,rolling.layout[0].first);
+    project_wheel_points(points,transform);
+}
+
+// A ramp can rise above the car at its far end while passing beneath its
+// wheels. Test the deck plane at the car, in this terrain cell's coordinates.
+static int supports_vehicle(const struct Point *a,const struct Point *b,const struct Point *c){
+    if(a->z<=support_ceiling && b->z<=support_ceiling && c->z<=support_ceiling)return 1;
+    if(!testing_terrain_floor || (a->z>support_ceiling && b->z>support_ceiling && c->z>support_ceiling))return 0;
+    int x=(terrain_floor_x-a->x)>>3,y=(terrain_floor_y-a->y)>>3;
+    int bx=(b->x-a->x)>>3,by=(b->y-a->y)>>3,cx=(c->x-a->x)>>3,cy=(c->y-a->y)>>3;
+    int det=bx*cy-by*cx;
+    if(!det || abs(x)>640 || abs(y)>640)return 0;
+    int u=x*cy-y*cx,v=bx*y-by*x;
+    if(det<0){det=-det;u=-u;v=-v;}
+    // Restrict extrapolation to the neighbourhood of the triangle.
+    if(u< -det/2 || v< -det/2 || u+v>det+det/2)return 0;
+    return (long long)u*(b->z-a->z)+(long long)v*(c->z-a->z)<=(long long)(support_ceiling-a->z)*det;
+}
+
+static void draw_mesh_faces(const struct Mesh *mesh,int ground,int chase,int first,int end,int lod){
+    for (int i=first;i<end && used<packet_limit;i++) {
+        const struct Face *f=mesh->faces+(chase?rear_faces[i]:i);
+        unsigned ia=f->ids[0],ib=f->ids[1],ic=f->ids[2];
+        if(lod){ia=mesh->points[ia].pad;ib=mesh->points[ib].pad;ic=mesh->points[ic].pad;}
+        const struct Screen *a=screen+ia,*b=screen+ib,*c=screen+ic;
+        if(a->depth>=NEAR_PLANE && b->depth>=NEAR_PLANE && c->depth>=NEAR_PLANE &&
+           ((a->x<0 && b->x<0 && c->x<0) || (a->x>=320 && b->x>=320 && c->x>=320) ||
+            (a->y<0 && b->y<0 && c->y<0) || (a->y>=240 && b->y>=240 && c->y>=240)))continue;
+        int ground_face=ground;
+        // A long pavement face can span both sides of the player in depth.
+        // Keep the support underfoot behind Tommy, including its clipped pieces.
+        support_floor_face=building_floor_z!= -32768 ? below_car(mesh->points+ia,mesh->points+ib,mesh->points+ic) :
+            (f->tex==252 || f->tex==59 || f->tex==54) && supports_vehicle(mesh->points+ia,mesh->points+ib,mesh->points+ic);
+        int single_sided=traffic_mesh==1 || mesh==&hero;
+        if(a->depth>=NEAR_PLANE && b->depth>=NEAR_PLANE && c->depth>=NEAR_PLANE){
+            if(close_architecture(f,(a->depth+b->depth+c->depth)/3))
+                surface_triangle(a,b,c,f->uv,f,5);
+            else if(roster_drawing && (!lower_detail || f->tex!=253) && a->depth<800 && b->depth<800 && c->depth<800)
+                surface_triangle(a,b,c,f->uv,f,lower_detail?1:3);
+            else if((f->tex==54 || f->tex==252 || f->tex==59 || f->tex==254) && (a->depth<1000 || b->depth<1000 || c->depth<1000))
+                surface_triangle(a,b,c,f->uv,f,lower_detail?(f->tex==54):3);
+            else emit_triangle(a,b,c,f->uv,f,ground_face,single_sided,1);
+            continue;
+        }
+        if(a->depth<NEAR_PLANE && b->depth<NEAR_PLANE && c->depth<NEAR_PLANE)continue;
+        // Before intersecting the near plane, reject faces wholly beyond
+        // a side plane. The viewport fits inside |x|, |y| <= depth once
+        // GTE perspective division is unsaturated (depth >= lens/2).
+        // Pad the cone at small depths to cover the GTE divide limit.
+        int da=a->depth+96,db=b->depth+96,dc=c->depth+96;
+        if((a->vx>da && b->vx>db && c->vx>dc) ||
+           (a->vx< -da && b->vx< -db && c->vx< -dc) ||
+           (a->vy>da && b->vy>db && c->vy>dc) ||
+           (a->vy< -da && b->vy< -db && c->vy< -dc))continue;
+        struct Corner in[3];
+        for(int j=0;j<3;j++){
+            in[j]=(struct Corner){*(j==0?a:j==1?b:c),f->uv[j*2],f->uv[j*2+1]};
+        }
+        struct Corner clipped[4];
+        int n=0;
+        for(int j=0;j<3;j++){
+            struct Corner a=in[(j+2)%3],b=in[j];
+            if ((a.point.depth>=NEAR_PLANE)!=(b.point.depth>=NEAR_PLANE))
+                clipped[n++]=edge_crossing(a,b);
+            if (b.point.depth>=NEAR_PLANE)clipped[n++]=b;
+        }
+        for(int j=1;j<n-1;j++){
+            unsigned char uv[]={clipped[0].u,clipped[0].v,clipped[j].u,clipped[j].v,
+                                clipped[j+1].u,clipped[j+1].v};
+            if(close_architecture(f,clipped[0].point.depth))surface_triangle(&clipped[0].point,&clipped[j].point,&clipped[j+1].point,uv,f,5);
+            else if(f->tex==54 || f->tex==252 || f->tex==59 || f->tex==254)surface_triangle(&clipped[0].point,&clipped[j].point,&clipped[j+1].point,uv,f,lower_detail?1:3);
+            else emit_triangle(&clipped[0].point,&clipped[j].point,&clipped[j+1].point,uv,f,ground_face,single_sided,1);
+        }
+    }
+}
+
+static int draw_cached_body(int chase){
+    static struct Screen previous[8];
+    static int previous_start,previous_damage,previous_light,previous_chase;
+    if(!car_bounds_safe())return 0;
+    struct Screen *corners=RENDER_SCRATCH->corners;
+    int reuse=body_cache_frame==run.frames-1 && previous_start==used &&
+        previous_damage==run.dented && previous_light==street_shade && previous_chase==chase &&
+        body_cache_end<=packet_limit;
+    int z0=2048,z1=0;
+    for(int i=0;i<8;i++){
+        if(corners[i].depth<z0)z0=corners[i].depth;
+        if(corners[i].depth>z1)z1=corners[i].depth;
+        if(abs(corners[i].x-previous[i].x)>2 || abs(corners[i].y-previous[i].y)>2 ||
+           abs(corners[i].depth-previous[i].depth)>4)reuse=0;
+    }
+    if(z1+16>=4*NEAR_BUCKETS)return 0;
+    if(reuse){
+        for(int k=body_low;k<=body_high;k++){
+            struct BodyBucket chain=body_buckets[k];
+            if(chain.tail<0)continue;
+            uint32_t *tail=packets[chain.tail].window.code;
+            *tail=(8u<<24)|getaddr(order+k);
+            setaddr(order+k,packets[chain.head].window.code);
+        }
+        used=body_cache_end;
+    }else{
+        previous_start=used;previous_damage=run.dented;previous_light=street_shade;previous_chase=chase;
+        memcpy(previous,corners,sizeof(previous));
+        configure_view(&rolling.view);project_batch(body_points,screen,wheels[0].first);
+        body_low=bound((z0-16)/4,0,NEAR_BUCKETS-1);body_high=bound((z1+16)/4,0,NEAR_BUCKETS-1);
+        // The exporter checks every body vertex at its maximum deformation
+        // against the projected box. Its depth extrema also bound every face.
+        const struct FaceGroup *groups=chase?rear_groups:all_car_groups;
+        int n=(chase?COUNT(rear_groups):COUNT(all_car_groups))-1;
+        if(run.dented)draw_rigid_faces(&hero,0,all_car_groups[COUNT(all_car_groups)-1].start,1,0,0);
+        else draw_rigid_groups(&hero,chase?rear_faces:all_car_faces,groups,n,
+            chase?0:traffic_eye[0],chase?-resolved_distance:traffic_eye[1],
+            chase?eye_height-chassis_height:traffic_eye[2],40,0);
+        // The list may already contain lamps and effects. Only retain links
+        // inside the newly emitted body span; reconnect the tail on replay.
+        unsigned begin=(uintptr_t)(packets+previous_start)&0xffffff;
+        unsigned end=(uintptr_t)(packets+used)&0xffffff;
+        for(int k=body_low;k<=body_high;k++){
+            struct BodyBucket *chain=body_buckets+k;
+            unsigned addr=getaddr(order+k);
+            chain->tail=-1;
+            if(addr<begin || addr>=end)continue;
+            chain->head=previous_start+(addr-begin)/sizeof(*packets);
+            for(;;){
+                uint32_t *tag=(uint32_t *)(0x80000000u|addr);
+                unsigned next=getaddr(tag);
+                if(next<begin || next>=end)break;
+                addr=next;
+            }
+            chain->tail=previous_start+(addr-begin)/sizeof(*packets);
+        }
+        body_cache_end=used;
+    }
+    body_cache_frame=used<packet_limit?run.frames:-2;
+    const struct FaceGroup *w=all_car_groups+COUNT(all_car_groups)-1;
+    if(crash_damage[rolling.owner].missing){
+        project_wheel_points(body_points,project_batch);
+        const struct VehicleDamage *damage=crash_damage+rolling.owner;
+        for(int i=0;i<4;i++){
+            int corner=(wheels[i].x>0?2:0)+(wheels[i].y>0);
+            int first=wheel_face_offsets[i],end=wheel_face_offsets[i+1];
+            if(!(damage->missing&(1u<<corner))){
+                struct Mesh attached=hero;attached.faces+=first;
+                draw_rigid_faces(&attached,0,end-first,1,0,0);
+            }else if(run.frames-damage->released[corner]<60){
+                draw_mesh_faces(&hero,0,0,first,end,0);
+            }
+        }
+    }else{
+        project_wheel_points(body_points,project_batch);
+        draw_rigid_faces(&hero,all_car_faces+w->start,w->count,1,0,0);
+    }
+    return 1;
+}
+
+static void render_mesh(const struct Mesh *mesh,int ground) {
+    int chase=abs(run.body_roll)<24 && mesh->points==car_points && !run.dented && !run.on_foot && !view_s && view_c==4096 &&
+              resolved_distance>=320 && abs(roll_q12)<384 && abs(pitch_q12)<384;
+    if(mesh==&hero && rolling.layout==wheels && draw_cached_body(chase))return;
+    int face_count=chase?(int)COUNT(rear_faces):mesh->faces_n;
+    int north=(uintptr_t)mesh>=(uintptr_t)north_meshes && (uintptr_t)mesh<(uintptr_t)(north_meshes+COUNT(north_meshes));
+    int local=(uintptr_t)mesh>=(uintptr_t)resident && (uintptr_t)mesh<(uintptr_t)(resident+COUNT(resident));
+    int pole=(uintptr_t)mesh>=(uintptr_t)signal_meshes && (uintptr_t)mesh<(uintptr_t)(signal_meshes+COUNT(signal_meshes));
+    int full_car=rolling.layout==wheels && !chase;
+    // Keep the full traffic mesh under frame pressure. Submit its triangles
+    // directly when every projected vertex passes the clipping bounds.
+    int rigid_roster=roster_drawing && rolling.layout && (lower_detail || (!rolling.player && rolling.view.t[2]>800));
+    int quick=(rigid_actor || rigid_roster || chase || full_car || traffic_mesh || north || local || pole) &&
+              !(rolling.layout && crash_damage[rolling.owner].missing);
+    int bounded=quick && !rigid_roster && rolling.layout && roster_ids[rolling.owner]<0 && car_bounds_safe();
+    for(;;){
+        void (*transform)(const struct Point*,struct Screen*,int)=quick?project_batch:project;
+        if(rolling.layout)project_wheels(mesh->points==car_points?body_points:mesh->points,transform);
+        else transform(mesh->points,screen,mesh->points_n);
+        if(!quick)break;
+        if(bounded || projected_depth_safe(screen,mesh->points_n,rigid_roster && !lower_detail?800:NEAR_PLANE)){
+            if(rigid_roster)draw_rigid_faces(mesh,0,face_count,0,0,2);
+            else if(chase)draw_rigid_groups(mesh,rear_faces,rear_groups,COUNT(rear_groups),0,-resolved_distance,eye_height-chassis_height,40,0);
+            else if(full_car){
+                if(run.dented)draw_rigid_faces(mesh,0,face_count,1,0,0);
+                else draw_rigid_groups(mesh,all_car_faces,all_car_groups,COUNT(all_car_groups),traffic_eye[0],traffic_eye[1],traffic_eye[2],40,0);
+            }else if(traffic_mesh)draw_rigid_groups(mesh,0,traffic_groups,traffic_group_count,traffic_eye[0],traffic_eye[1],traffic_eye[2],2,1);
+            else draw_rigid_faces(mesh,0,face_count,0,ground,0);
+            return;
+        }
+        quick=0;
+    }
+    draw_mesh_faces(mesh,ground,chase,0,face_count,0);
+}
+
+static void render_resident(unsigned i){
+    const struct Mesh *m=&resident[i].m;
+    int dx=(cam_x<resident[i].x0?resident[i].x0-cam_x:cam_x>resident[i].x1?cam_x-resident[i].x1:0);
+    int dy=(cam_y<resident[i].y0?resident[i].y0-cam_y:cam_y>resident[i].y1?cam_y-resident[i].y1:0);
+    int distance=(resident[i].ground?(lower_detail?16:32):run.on_foot?48:20)*UNIT;
+    if(resident[i].common==m->faces_n || dx*dx+dy*dy<distance*distance){
+        render_mesh(m,resident[i].ground);
+        return;
+    }
+    int count=resident[i].low_points;
+    if(!count)return;
+    project_batch(m->points,screen,count);
+    if(projected_depth_safe(screen,count,NEAR_PLANE)){
+        struct Mesh extra=*m;
+        extra.faces+=m->faces_n;
+        draw_rigid_faces(m,0,resident[i].common,0,resident[i].ground,0);
+        draw_rigid_faces(&extra,0,resident[i].extra,0,resident[i].ground,0);
+    }else{
+        project(m->points,screen,count);
+        draw_mesh_faces(m,resident[i].ground,0,0,resident[i].common,0);
+        draw_mesh_faces(m,resident[i].ground,0,m->faces_n,m->faces_n+resident[i].extra,0);
+    }
+}
+
+enum { MAX_CULL_GROUPS=CITY_MAX_GROUPS>48?CITY_MAX_GROUPS:48 };
+struct CullPlane {int n[3];unsigned char hi[3];};
+static struct CullPlane view_planes[4];
+// Conservative Q5 ratios enclose the viewport around optical center (160,110).
+static const int frustum_scale[4]={31,31,21,25};
+static void update_view_planes(void){
+    for(int i=0;i<4;i++){
+        int row=i>>1,sign=(i&1)?-1:1;
+        for(int k=0;k<3;k++){
+            int normal=(world_view.m[2][k]*frustum_scale[i]>>5)+sign*world_view.m[row][k];
+            view_planes[i].n[k]=normal;
+            view_planes[i].hi[k]=normal>=0;
+        }
+    }
+}
+
+// Distant street faces use a single material and need no affine subdivision.
+// Keep exceptional projected spans on the clipping path for the PS1 GPU.
+static void draw_far_world(const struct Mesh *mesh,int first,int end,int lod,int batched){
+    int light=street_shade;
+    for(int i=first;i<end && used<packet_limit;i++){
+        const struct Face *f=mesh->faces+i;
+        unsigned ia=f->ids[0],ib=f->ids[1],ic=f->ids[2];
+        if(lod){ia=mesh->points[ia].pad;ib=mesh->points[ib].pad;ic=mesh->points[ic].pad;}
+        const struct Screen *a=screen+ia,*b=screen+ib,*c=screen+ic;
+        if((a->x<0 && b->x<0 && c->x<0) || (a->x>=320 && b->x>=320 && c->x>=320) ||
+           (a->y<0 && b->y<0 && c->y<0) || (a->y>=240 && b->y>=240 && c->y>=240))continue;
+        int floor=building_floor_z!= -32768 && below_car(mesh->points+ia,mesh->points+ib,mesh->points+ic);
+        int area=(b->x-a->x)*(c->y-a->y)-(b->y-a->y)*(c->x-a->x);
+        if(!area || (material_single_sided(f) && area>0))continue;
+        if((unsigned)(a->x|a->y|b->x|b->y|c->x|c->y)>511 &&
+           (abs(a->x-b->x)>1023 || abs(a->x-c->x)>1023 || abs(b->x-c->x)>1023 ||
+            abs(a->y-b->y)>511 || abs(a->y-c->y)>511 || abs(b->y-c->y)>511 ||
+            abs(a->x)>=1023 || abs(b->x)>=1023 || abs(c->x)>=1023 ||
+            abs(a->y)>=1023 || abs(b->y)>=1023 || abs(c->y)>=1023)){
+            if(batched){
+                project(mesh->points+ia,screen+ia,1);
+                project(mesh->points+ib,screen+ib,1);
+                project(mesh->points+ic,screen+ic,1);
+            }
+            support_floor_face=floor;clip_large(a,b,c,f->uv,f,0,0);continue;
+        }
+        int z=(a->depth+b->depth+c->depth)/12;
+        if(z>=BUCKETS/2)continue;
+        int tex=f->tex,shade=f->shade;
+        int covered=tex>=48 && tex<=50;
+        if(covered)tex=covered_material(tex);
+        int bucket=z;
+        if(tex==253){
+            if(shade==122 && eye_height>3*UNIT)bucket=bound(z+96,1,BUCKETS/2-1);
+            else if(shade==127)bucket=BUCKETS-300;
+            else if(shade==126)bucket=BUCKETS-700+bound(z>>3,0,170);
+            if(covered && building_above_cover)bucket=BUCKETS-8;
+            if(floor && bucket<vehicle_floor_bucket)bucket=vehicle_floor_bucket;
+            POLY_F3 *p=(POLY_F3*)&packets[used++].triangle;
+            setPolyF3(p);setRGB0(p,f->uv[0]*light>>7,f->uv[1]*light>>7,f->uv[2]*light>>7);
+            __builtin_memcpy(&p->x0,a,4);__builtin_memcpy(&p->x1,b,4);__builtin_memcpy(&p->x2,c,4);
+            addPrim(depth_tag(bucket),p);continue;
+        }
+        struct RigidStyle style;
+        int rgb=light,half_uv=0,semi=0;
+        if(tex>=32 && tex<40){
+            style=rigid_styles[tex];
+        }else if(tex==252 || tex==54 || tex==58 || tex==59){
+            style=road_styles[shade&127];
+            if(tex==54)bucket=bound(z+40,1,BUCKETS/2-1);
+            if(tex==59)bucket=coastal_bucket(z)+((shade&128)?BUCKETS/2:0);
+        }else if(tex==251){
+            style=wall_styles[city_tex_slot][shade&15];
+            if((shade&64) && eye_height>3*UNIT)bucket=bound(z+96,1,BUCKETS/2-1);
+            else if(shade&16)bucket=BUCKETS-700+bound(z>>3,0,170);
+        }else if(tex==250 && shade==127){
+            bucket=BUCKETS-300;rgb=127*light>>7;
+            style=floor_styles[city_tex_slot];
+        }else if(tex==254 || tex==57 || tex==51){
+            if(tex==51)bucket=coastal_bucket(z);
+            else if(tex==57)bucket=BUCKETS-700+bound(z>>3,0,170);
+            else if(z<1000){
+                bucket=facade_depth(a,b,c,z);
+                if(shade&32)bucket=bound(bucket-12,0,BUCKETS/2-1);
+            }
+            half_uv=far_building_texture;
+            style=facade_styles[active_building_slot][half_uv][shade&128?16:(shade&15)];
+            if(shade&16){semi=1;rgb=light*3/4;}
+        }else{
+            support_floor_face=floor;emit_triangle(a,b,c,f->uv,f,0,0,1);continue;
+        }
+        if(covered && building_above_cover)bucket=BUCKETS-8;
+        if(floor && bucket<vehicle_floor_bucket)bucket=vehicle_floor_bucket;
+        textured_face(packets+used++,bucket,a,b,c,f,style,rgb,semi,half_uv);
+    }
+}
+
+static void render_world_mesh(const struct Mesh *m,const MATRIX *view,const struct MeshBounds *bounds,unsigned capacity,const struct CityCell *terrain,const struct BuildingPage *building,int coarse_building){
+    int groups=(m->faces_n+FACES_PER_GROUP-1)/FACES_PER_GROUP;
+    configure_view((MATRIX *)view);
+    if((unsigned)groups>capacity || groups>MAX_CULL_GROUPS){render_mesh(m,0);return;}
+    int offsets[4];
+    for(int i=0;i<4;i++){
+        int sign=(i&1)?-1:1;
+        // Allow for normal quantization over the full signed-short point range.
+        offsets[i]=(view->t[2]*frustum_scale[i]*128)+(sign*view->t[i>>1]+28)*4096;
+    }
+    unsigned char visible[MAX_CULL_GROUPS],use_lod[MAX_CULL_GROUPS]={0};
+    int first=m->points_n,last=-1,batched=1;
+    int driving=!run.on_foot && (lower_detail || abs(run.speed)>=8);
+    int range=(terrain?(heavy_frames>=6?8:lower_detail?12:48):(lower_detail?8:14))*UNIT;
+    int x=terrain?cam_x-terrain->x*4096:building?cam_x-building->ref.ox*64:0;
+    int y=terrain?cam_y-terrain->y*4096:building?cam_y-building->ref.oy*64:0;
+    int far_depth=lower_detail?bound(4*(support_depth+24),600,1000):1000;
+    if(building && !building->foliage && lower_detail && !run.on_foot)far_depth=NEAR_PLANE+8;
+    if(terrain && !run.on_foot && far_depth<4*vehicle_floor_bucket)far_depth=4*vehicle_floor_bucket;
+    for(int g=0;g<groups;g++){
+        const struct MeshBounds *b=bounds+g;
+        int i=0;
+        for(;i<4;i++){
+            const struct CullPlane *p=view_planes+i;
+            int x=b->axis[0][p->hi[0]];
+            int y=b->axis[1][p->hi[1]];
+            int z=b->axis[2][p->hi[2]];
+            if(offsets[i]+p->n[0]*x+p->n[1]*y+p->n[2]*z<0)break;
+        }
+        visible[g]=0;
+        if(i!=4)continue;
+        int count=m->faces_n-g*FACES_PER_GROUP;
+        if(count>FACES_PER_GROUP)count=FACES_PER_GROUP;
+        if(driving && terrain && terrain->has_lod){
+            int dx=x-bound(x,b->axis[0][0],b->axis[0][1]);
+            int dy=y-bound(y,b->axis[1][0],b->axis[1][1]);
+            if(dx*dx+dy*dy>range*range){
+                count=terrain->far_count[g];use_lod[g]=1;
+            }
+        }else if(coarse_building){
+            // Adjacent face groups must agree on the positions of shared vertices.
+            use_lod[g]=1;count=building->far_faces[g];
+        }
+        int min_z=view->t[2];
+        for(int k=0;k<3;k++)min_z+=(view->m[2][k]*b->axis[k][view->m[2][k]<0])>>12;
+        if(min_z>far_depth)use_lod[g]|=2;
+        visible[g]=count;
+        if(!count)continue;
+        // RTPT returns screen positions and unsigned depth for three vertices.
+        // Near clipping and facade plane sorting also require camera-space XY.
+        if(min_z<=far_depth || (building && min_z<4000))batched=0;
+        if(b->first<first)first=b->first;
+        if(b->last>last)last=b->last;
+    }
+    if(last<first)return;
+    if(batched)project_batch(m->points+first,screen+first,last-first+1);
+    else project(m->points+first,screen+first,last-first+1);
+    for(int g=0;g<groups;){
+        if(!visible[g]){g++;continue;}
+        int start=g++;
+        while(g<groups && use_lod[start]==use_lod[g] && visible[g-1]==FACES_PER_GROUP && visible[g])g++;
+        int end=(g-1)*FACES_PER_GROUP+visible[g-1];
+        if(use_lod[start]&2)draw_far_world(m,start*FACES_PER_GROUP,end,use_lod[start]&1,batched);
+        else draw_mesh_faces(m,0,0,start*FACES_PER_GROUP,end,use_lod[start]);
+    }
+}
+
+static void draw_water(void){
+    int cx=(cam_x-SEA_X0)>>11,cy=(cam_y-SEA_Y0)>>11;
+    int offset=(run.frames>>2)&63;
+    MATRIX relative=world_view;
+    relative.t[0]=relative.t[1]=relative.t[2]=0;
+    configure_view(&relative);
+    struct Face faces[2]={
+        {{0,1,2},{offset,0,offset+127,0,offset,127},55,128},
+        {{1,3,2},{offset+127,0,offset+127,127,offset,127},55,128}
+    };
+    for(int x=bound(cx-4,0,127);x<=bound(cx+4,0,127);x++){
+        for(int y=bound(cy-4,0,127);y<=bound(cy+4,0,127);y++){
+            if(!(water_sectors[x][y>>3]&(1<<(y&7))))continue;
+            int dx=SEA_X0+2048*x-cam_x,dy=SEA_Y0+2048*y-cam_y,z=SEA_HEIGHT-eye_height;
+            int ahead=((dx+1024)*cam_s+(dy+1024)*cam_c)>>12;
+            if(ahead < -1500 || abs(((dx+1024)*cam_c-(dy+1024)*cam_s)>>12)>ahead+3200)continue;
+            struct Point points[]={{dx,dy,z,0},{dx+2048,dy,z,0},{dx,dy+2048,z,0},{dx+2048,dy+2048,z,0}};
+            struct Mesh mesh={points,faces,4,2};
+            project(points,screen,4);draw_mesh_faces(&mesh,0,0,0,2,0);
+        }
+    }
+    configure_view(&world_view);
+}
+
+#include "city_land.h"
+static void distant_land(int px,int py){
+    enum {SIDE=7};
+    struct Point verts[SIDE*SIDE];struct Screen projected[SIDE*SIDE];
+    // Shift the existing grid one cell toward the view on each dominant axis.
+    int tx=(px>>12)-SIDE/2+(cam_s>2048)-(cam_s< -2048);
+    int ty=(py>>12)-SIDE/2+(cam_c>2048)-(cam_c< -2048);
+    MATRIX m=world_view;
+    int x=tx*4096+2048,y=ty*4096+2048;
+    for(int j=0;j<3;j++)m.t[j]+=(m.m[j][0]*x+m.m[j][1]*y)>>12;
+    for(int j=0;j<SIDE;j++)for(int i=0;i<SIDE;i++){
+        int id=city_id(tx+i,ty+j);
+        verts[j*SIDE+i]=(struct Point){i*4096,j*4096,id<0?-32768:land_height[ty+j-CITY_YMIN][tx+i-CITY_XMIN],0};
+    }
+    configure_view(&m);project(verts,projected,SIDE*SIDE);
+    for(int j=0;j<SIDE-1;j++)for(int i=0;i<SIDE-1;i++){
+        int n=j*SIDE+i;
+        for(int k=0;k<2;k++){
+            int ids[]={n+k*(SIDE+1),n+1,n+SIDE};
+            if(verts[ids[0]].z==-32768 || verts[ids[1]].z==-32768 || verts[ids[2]].z==-32768)continue;
+            const struct Screen *a=projected+ids[0],*b=projected+ids[1],*c=projected+ids[2];
+            if(a->depth<NEAR_PLANE && b->depth<NEAR_PLANE && c->depth<NEAR_PLANE)continue;
+            int gx=tx+i-CITY_XMIN,gy=ty+j-CITY_YMIN,span=16;
+            int tile=(gy>>4)*GROUND_COLS+(gx>>4);
+            if(tx+i>=-4 && tx+i<4 && ty+j>=-4 && ty+j<8){
+                gx=tx+i+4;gy=ty+j+4;span=4;
+                tile=GROUND_CITY_TILES+2*(gy>>2)+(gx>>2);
+            }
+            int step=64/span,u=(gx&(span-1))*step,v=(gy&(span-1))*step;
+            int right=bound(u+step,0,63),top=bound(v+step,0,63);
+            struct Face f={{0},{k?right:u,k?top:v,right,v,u,top},52,tile};
+            if(a->depth>=NEAR_PLANE && b->depth>=NEAR_PLANE && c->depth>=NEAR_PLANE){
+                if((a->x<0 && b->x<0 && c->x<0) || (a->x>=320 && b->x>=320 && c->x>=320) ||
+                   (a->y<0 && b->y<0 && c->y<0) || (a->y>=240 && b->y>=240 && c->y>=240))continue;
+                if((unsigned)(a->x|a->y|b->x|b->y|c->x|c->y)<=511){
+                    if(used<packet_limit)textured_face(packets+used++,BUCKETS-1,a,b,c,&f,ground_styles[tile],street_shade,0,0);
+                }else emit_triangle(a,b,c,f.uv,&f,1,0,1);
+                continue;
+            }
+            struct Corner poly[4];int count=0;
+            for(int h=0;h<3;h++){
+                int prev=(h+2)%3;
+                struct Corner a={projected[ids[prev]],f.uv[2*prev],f.uv[2*prev+1]};
+                struct Corner b={projected[ids[h]],f.uv[2*h],f.uv[2*h+1]};
+                if((a.point.depth>=NEAR_PLANE)!=(b.point.depth>=NEAR_PLANE))poly[count++]=edge_crossing(a,b);
+                if(b.point.depth>=NEAR_PLANE)poly[count++]=b;
+            }
+            for(int h=2;h<count;h++){
+                unsigned char uv[]={poly[0].u,poly[0].v,poly[h-1].u,poly[h-1].v,poly[h].u,poly[h].v};
+                emit_triangle(&poly[0].point,&poly[h-1].point,&poly[h].point,uv,&f,1,0,1);
+            }
+        }
+    }
+}
+
+#include "street_palms.h"
+static void draw_close_palms(int x,int y){
+    // Placements are sorted by world X during export.
+    unsigned lo=0,hi=COUNT(street_palms);
+    while(lo<hi){
+        unsigned mid=lo+(hi-lo)/2;
+        if(street_palms[mid].x<x-16*UNIT)lo=mid+1;else hi=mid;
+    }
+    for(unsigned i=lo;i<COUNT(street_palms);i++){
+        const typeof(street_palms[0]) *p=street_palms+i;
+        if(p->x>x+16*UNIT)break;
+        if(abs(y-p->y)>16*UNIT)continue;
+        MATRIX m=world_view;
+        for(int r=0;r<3;r++){
+            m.t[r]= (world_view.m[r][0]*(p->x-cam_x)+world_view.m[r][1]*(p->y-cam_y)+world_view.m[r][2]*(p->z-eye_height))>>12;
+            for(int c=0;c<3;c++)m.m[r][c]=(world_view.m[r][0]*p->basis[0][c]+world_view.m[r][1]*p->basis[1][c]+world_view.m[r][2]*p->basis[2][c])>>12;
+        }
+        configure_view(&m);render_mesh(&street_palm_mesh,0);
+    }
+}
+#include "building_draw.h"
+static int draw_city_ground(int px,int py){
+    int drawn=0;
+    update_view_planes();
+    // Submit resident facades before streamed detail can exhaust the packet
+    // arena. The ordering table still paints detailed meshes over them.
+    draw_skyline();
+    const struct CityCell *local=cell_at(px>>12,py>>12);
+    near_paved_ground=0;
+    if(local){
+        int row=((py>>9)&7)*8+((px>>9)&7);
+        const unsigned short *rows=local->road_rows;
+        for(int i=rows[row];i<rows[row+1];i++){
+            unsigned material=local->road[rows[129+i]].material;
+            if(material<256 || material>=258){near_paved_ground=1;break;}
+        }
+    }
+    diag_step(24,"HORIZON");
+    distant_land(px,py);
+    diag_step(25,"CELLS");
+    int corridor=detailed(px,py) && py> -34*UNIT && py<123*UNIT;
+    for(int i=0;i<9;i++){
+        struct CityCell *cell=city_cells+i;
+        if(!cell->mesh.faces_n || (!cell->valid && !cell->retired))continue;
+        if(abs(cell->x-(px>>12))>2 || abs(cell->y-(py>>12))>2)continue;
+        int x=cell->x*4096,y=cell->y*4096,dx=x+2048-cam_x,dy=y+2048-cam_y;
+        if(lower_detail){
+            int rx=cam_x-bound(cam_x,x,x+4096),ry=cam_y-bound(cam_y,y,y+4096);
+            int radius=cell->has_deck?96:68;
+            if(rx*rx+ry*ry>radius*radius*UNIT*UNIT)continue;
+        }
+        if(corridor && x<84*UNIT && x+4096>8*UNIT && y<128*UNIT && y+4096> -38*UNIT)continue;
+        int ahead=(dx*cam_s+dy*cam_c)>>12,side=(dx*cam_c-dy*cam_s)>>12;
+        if(ahead< -2900 || ahead>8500 || abs(side)>ahead+4800)continue;
+        MATRIX m=world_view;
+        for(int j=0;j<3;j++)m.t[j]+=(m.m[j][0]*x+m.m[j][1]*y)>>12;
+        terrain_floor_x=px-x;terrain_floor_y=py-y;testing_terrain_floor=1;
+        city_tex_slot=i;render_world_mesh(&cell->mesh,&m,cell->bounds,cell->group_capacity,cell,0,0);testing_terrain_floor=0;drawn++;
+    }
+    return drawn;
+}
+
+static void draw_resident_landmarks(int px,int focus_y){
+    resident_landmarks=0;
+    if(detailed(px,focus_y) && (focus_y<52*UNIT || cam_c<2800)){
+        int distant=draw_landmark(0);
+        for(unsigned i=distant?RESIDENT_HOTEL_BATCHES:0;i<COUNT(resident);i++){
+            if(visible_bounds(resident[i].x0,resident[i].y0,resident[i].x1,resident[i].y1,128*64))
+                render_resident(i);
+        }
+    }
+    if(run.stream==NORTH_READY && focus_y>20*UNIT && focus_y<150*UNIT && abs(cam_x)<115*UNIT){
+        unsigned distant=0;
+        for(int k=1;k<=3;k++)if(draw_landmark(k))distant|=1u<<(k+1);
+        for(unsigned i=0;i<COUNT(north_bounds);i++){
+            const short *b=north_bounds[i];
+            if(!(distant&(1u<<b[0])) && visible_bounds(b[1],b[2],b[3],b[4],128*64))
+                render_mesh(north_meshes+i,b[0]<2 || b[0]>=5);
+        }
+    }
+}
+
+// Keep static terrain packets in place while a parked camera stays still.
+// Actors, lights and water stay live. Streamed pages invalidate the snapshot.
+static int ground_prepared,ground_cells,ground_reused;
+static void prepare_parked_ground(int px,int py){
+    static int previous_key[20],previous_frame=-2,packet_count,oversized,cached_buildings;
+    static uint32_t ground_order[ORDER_SIZE];
+    ground_prepared=ground_reused=0;
+    if(run.on_foot || run.speed || packet_limit!=COUNT(packets))return;
+    int key[]={px,py,cam_x,cam_y,eye_height,cam_s,cam_c,pitch_s,pitch_c,
+               support_ceiling,vehicle_floor_bucket,street_shade,run.stream,
+               run.city_loads,heavy_frames>=6,packet_write_serial,run.heading,
+               building_generation,run.city_evictions,lower_detail};
+    _Static_assert(sizeof(key)==sizeof(previous_key),"ground cache inputs");
+    int same=!memcmp(key,previous_key,sizeof(key));
+    if(same && oversized)return;
+    if(same && previous_frame==run.frames-1){
+        memcpy(order,ground_order,sizeof(order));
+        used=packet_count;
+        ground_reused=1;
+    }else{
+        memcpy(previous_key,key,sizeof(key));
+        int limit=packet_limit;
+        // Leave foreground space for a full car, traffic and nearby facades.
+        packet_limit=limit/2;
+        ground_cells=draw_city_ground(px,py);
+        oversized=(used==packet_limit);
+        packet_limit=limit;
+        if(oversized){
+            used=0;
+            ClearOTagR(order,ORDER_SIZE);
+            previous_frame=-2;
+            return;
+        }
+        memcpy(ground_order,order,sizeof(order));
+        packet_count=used;
+        cached_buildings=0;
+        configure_view(&world_view);
+        draw_resident_landmarks(px,py);
+        draw_bridge_rails();
+        draw_buildings();
+        if(used<limit-1600){
+            cached_buildings=1;
+            packet_count=used;
+            memcpy(ground_order,order,sizeof(order));
+        }else{
+            used=packet_count;
+            memcpy(order,ground_order,sizeof(order));
+        }
+    }
+    parked_packet_bytes=packet_count*sizeof(*packets);
+    previous_frame=run.frames;
+    ground_prepared=1+cached_buildings;
+    configure_view(&world_view);
+}
+
+static void city_render(int px,int py){
+    if(!ground_prepared)ground_cells=draw_city_ground(px,py);
+    draw_water();
+    if(ground_prepared<2){
+        draw_bridge_rails();
+        diag_step(26,"FACADES");
+        draw_buildings();
+    }
+    diag_step(28,"PROPS");
+    run.city_drawn=ground_cells;
+}
+#include "restart_sites.h"
+#include "damage_effects.h"
+#include "car_roster.h"
+#include "street_people.h"
+#include "patrol.h"
+#include "trainer.h"
+#include "radio.h"
+// Render into the hidden buffer, then leave the completed milestone on screen.
+static int boot_front;
+static void boot_page(const char *label, int car) {
+    diag_step((label[0]-'0')*10+label[1]-'0',label);
+    DrawSync(0);
+    ground_prepared=0;
+    ClearOTagR(order, ORDER_SIZE);
+    if (car) {
+        used = 0;
+        cam_s = isin(run.heading);
+        cam_c = icos(run.heading);
+        view_c = 4096;
+        place_camera(480, 200, run.x, run.y, chassis_height);
+        draw_player_vehicle();
+    }
+    FntSort(order, hud_packets, 16, 16, label);
+    PutDrawEnv(draw + boot_front);
+    DrawOTag(order + ORDER_SIZE - 1);
+    DrawSync(0);
+    VSync(0);
+    boot_front ^= 1;
+    visible_y=display[boot_front].disp.y;
+    PutDispEnv(display + boot_front);
+}
+static void boot_stage(const char *label) { boot_page(label, 0); }
+static void boot_error(const char *label) {
+    diag_report(label);
+}
+
+static void init(void) {
+    init_world_styles();
+    ResetGraph(0);
+    // ResetGraph captures the video standard selected by the BIOS.
+    InitGeom();
+    // GTE projection distance and optical center in 16.16 screen coordinates.
+    int h=170, x=160<<16, y=110<<16;
+    setup_lens(h,x,y);
+    pad[0][0]=pad[1][0]=0xff; InitPAD(pad[0],34,pad[1],34); StartPAD(); ChangeClearPAD(0);
+    for (int i=0;i<2;i++) {
+        SetDefDispEnv(display+i,0,i*240,320,240);
+        SetDefDrawEnv(draw+i,0,(1-i)*240,320,240);
+        setRGB0(draw+i,90,154,181);
+        draw[i].isbg=1;
+    }
+    PutDrawEnv(draw+1);  // Clear the visible buffer to sky blue during CD startup.
+    DrawSync(0);
+    VSync(0);
+    PutDispEnv(display);
+    PutDrawEnv(draw);
+    SetDispMask(1);
+    diag_install();
+    FntLoad(960,256);
+    boot_stage("01 VIDEO READY - CD INIT");
+    north_init();
+    boot_stage("02 CD READY - PIXELS");
+    radio_available=CdSearchFile(&radio_file,"\\RADIO.BIN;1")!=0;
+    CdlFILE pixels;
+    if(!CdSearchFile(&pixels,"\\PIXELS.BIN;1") || pixels.size!=PIXEL_FILE_BYTES)boot_error("ERROR PIXELS.BIN SIZE OR FILE");
+    for(unsigned i=0;i<COUNT(pixel_batches);i++){
+        const struct PixelBatch *batch=pixel_batches+i;
+        CdlLOC pos;CdIntToPos(CdPosToInt(&pixels.pos)+batch->sector,&pos);
+        if(batch->count*2048u>sizeof(north_buffer) || !select_data_location("PIXELS.BIN",&pos) ||
+           !diag_read(batch->count,north_buffer,CdlModeSpeed,3) || diag_sync(0,0)!=0)boot_error("ERROR PIXELS.BIN READ");
+        for(unsigned j=0;j<batch->uploads;j++){
+            const struct PixelUpload *item=pixel_uploads+batch->first+j;
+            RECT rect={item->x,item->y,item->w,item->h};
+            LoadImage(&rect,north_buffer+item->word);DrawSync(0);
+        }
+    }
+    run.x=28*UNIT; run.y=-28*UNIT; run.heading=135;
+    boot_stage("03 TEXTURES READY - CAR TEST");
+    boot_page("04 RESIDENT CAR - WORLD INDEX", 1);
+    city_init();
+    buildings_init();
+    if (!city_available) boot_error("ERROR CITY.BIN");
+    if (!building_available) boot_error("ERROR BLDFAR.BIN OR BLDNEAR.BIN");
+    if (!CdSearchFile(&roster_file,"\\CARS.BIN;1")) boot_error("ERROR CARS.BIN");
+    clip_init();
+    boot_stage("05 CORE ASSETS READY - ENGINE");
+    sound_init();
+    combat_init();
+    boot_stage("08 SOUND READY - ARRIVALS");
+    InterruptCallback(IRQ_SPU,radio_irq);
+    has_arrivals=CdSearchFile(&arrival_file,"\\ARRIVALS.BIN;1")!=0;
+    boot_stage("09 STARTING DRIVE");
+
+}
+
+// Stamp the visible framebuffer without touching the scene ordering table or
+// its packet arena. A stalled first frame leaves the last number on screen.
+static void drive_checkpoint(unsigned number) {
+    diag_step(number,drive_steps[number-10]);
+    if (run.frames || number>21) return;
+    static const unsigned char rows[10][5] = {
+        {7,5,5,5,7},{2,6,2,2,7},{7,1,7,4,7},{7,1,7,1,7},{5,5,7,1,1},
+        {7,4,7,1,7},{7,4,7,5,7},{7,1,2,2,2},{7,5,7,5,7},{7,5,7,1,7}
+    };
+    uint16_t pixels[16][32] __attribute__((aligned(4)));
+    _Static_assert(sizeof(pixels)%64==0, "SDK 0.24 requires whole 16-word GPU DMA blocks");
+    RECT area = {16, display[boot_front].disp.y + 38, COUNT(pixels[0]), COUNT(pixels)};
+    for (unsigned y=0; y<16; y++) for (unsigned x=0; x<32; x++) {
+        unsigned dx=x%12, digit=x<12 ? number/10 : number%10;
+        int ink=x<24 && y>=2 && y<12 && dx>=3 && dx<9 &&
+            (rows[digit][(y-2)/2] & (4u >> ((dx-3)/2)));
+        pixels[y][x]=ink ? 0x7fff : 0;
+    }
+    LoadImage(&area,(const uint32_t *)pixels);
+    DrawSync(0);
+}
+
+int main(void) {
+    // Watermark the unused part of the top 16 KiB, leaving live frames untouched.
+    uintptr_t sp; __asm__ volatile("move %0,$sp":"=r"(sp));
+    extern char _end[];
+    uintptr_t bottom=(uintptr_t)_end>0x801fc000?(uintptr_t)_end:0x801fc000;
+    for (volatile uint32_t *p=(void *)bottom; (uintptr_t)(p+1)<sp-512; ++p) *p=0xc561b00b;
+    for(unsigned i=0;i<COUNT(car_points);i++) body_points[i]=car_points[i];
+    init_angles();
+    set_vehicle_gears(-1);
+    init();
+    drive_checkpoint(10);
+    HeapUsage usage;
+    GetHeapUsage(&usage);
+    run.heap_bytes=usage.heap;
+    extern uint32_t _gpu_debug_font[];
+    TIM_IMAGE font;
+    GetTimInfo(_gpu_debug_font,&font);
+    run.vram_bytes=PIXEL_VRAM_BYTES+BUILDING_SLOTS*2592+18*2080+2*320*240*2+2*(font.prect->w*font.prect->h+
+                                                font.crect->w*font.crect->h);
+    int frame=boot_front, previous=0, last_buttons=0;
+    for (;;) {
+        drive_checkpoint(11);
+        building_eye_z=chassis_height/64;finish_building_read();
+        if(arrival_requested<0 && (requested_action<0 || run.stream==NORTH_READING))north_tick();
+        int px=run.on_foot?run.player_x:run.x,py=run.on_foot?run.player_y:run.y;
+        int h=run.on_foot?run.player_heading:run.heading;
+        if(map_open){px=destinations[destination].x;py=destinations[destination].y;h=destinations[destination].heading;}
+        // Neighboring directories overlap by 128 m. Fetch the next directory
+        // before the car crosses the boundary, while its current pages still draw.
+        int lead=run.on_foot || map_open?0:bound(run.speed*20,-24*UNIT,24*UNIT);
+        int rx=(px+((lead*isin(h))>>12))>>13,ry=(py+((lead*icos(h))>>12))>>13;
+        int rid=region_id(rx,ry);
+        if(rid<0 || !building_starts[rid].count){rx=px>>13;ry=py>>13;}
+        rid=region_id(rx,ry);
+        int new_region=rid>=0 && building_starts[rid].count && (!region_valid || region_x!=rx || region_y!=ry);
+        // Fetch the road we are entering before starting optional CD work.
+        int road_lead=run.on_foot || map_open?0:bound(abs(run.speed)*48,32*UNIT,52*UNIT);
+        if(run.speed<0)road_lead=-road_lead;
+        int ground_id=map_open?-1:next_ground_cell(px,py,h,road_lead,run.on_foot?0:3*UNIT);
+        int urgent_ground=ground_id>=0;
+        int building_turn=!urgent_ground && roster_requested<0 && requested_action<0 && !map_open && !clip_open &&
+                          arrival_requested<0 && !roster_reading && !building_reading;
+        if(building_turn){
+            // Interleave one visible facade with each terrain cell. The ground
+            // beneath the player takes precedence over its neighboring cells.
+            int ground_ready=detailed(px,py) || cell_at(px>>12,py>>12);
+            int near_turn=ground_ready && last_page_city_load!=run.city_loads;
+            if(near_turn || (new_region && ground_ready))
+                request_buildings(px,py,camera_heading,near_turn,rx,ry);
+        }
+        drive_checkpoint(12);
+        if(!urgent_ground || roster_reading)load_roster_car();
+        if(!roster_reading && !building_reading && arrival_requested<0)city_tick((building_turn && new_region && loading_slot>=0) || (!urgent_ground && !map_open && roster_requested>=0) || requested_action>=0 || clip_open || (map_open && has_arrivals && arrival_fallback!=destination),px,py,h,map_open,ground_id);
+        if(!urgent_ground && roster_requested<0 && requested_action<0 && !clip_open && !map_open && !roster_reading && !building_reading && loading_slot<0)
+            request_buildings(px,py,camera_heading,1,rx,ry);
+        drive_checkpoint(13);
+        int buttons=read_buttons();
+        diag_controller(buttons);
+        volatile PADTYPE *mouse=(volatile PADTYPE*)pad[1];
+        if(run.on_foot && !map_open && !clip_open && !mouse->stat && mouse->type==PAD_ID_MOUSE){
+            unsigned held=(uint16_t)~mouse->btn;
+            if(held&0x0800)buttons|=PAD_CIRCLE;
+            if(run.weapon && (held&0x0c00))buttons|=PAD_R1;
+        }
+        int edge=buttons & ~last_buttons;last_buttons=buttons;
+        int menu_was_open=trainer_menu;trainer_input(buttons,edge);
+        if(menu_was_open || trainer_menu){map_previous=buttons;buttons=edge=0;}
+        if((!emergency_vehicle(roster_id) || (buttons&PAD_L2)) && !map_open && !run.on_foot && (edge&PAD_L3))roster_requested=(roster_id+1)%COUNT(car_index);
+        if(run.on_foot && !map_open && !(buttons&(PAD_L1|PAD_L2)))clip_input(edge);
+        if(!clip_open && !trainer_menu && !menu_was_open)map_input(buttons);
+        if(clip_open){combat_cancel();cached_action=-1;}
+        if(map_open)combat_cancel();
+        if(map_open && !clip_open){arrival_tick();}
+        else if(arrival_loaded>=0)arrival_loaded=arrival_buffered=-1;
+        radio_tick(edge,map_open,urgent_ground);
+        drive_checkpoint(22);
+        DrawSync(0);
+        if(run.frames)pending_display_y=display[frame].disp.y;
+        clock_tick((buttons&PAD_SELECT)?edge:0,frame);
+        drive_checkpoint(14);
+        ClearOTagR(order,ORDER_SIZE);
+        if(map_open || trainer_menu || clip_open || !run.health)foot_tick=VSync(-1);
+        if(trainer_menu){
+            setRGB0(draw+frame,18,22,40);draw_trainer();
+        }else if(map_open){
+            draw_city_map();
+        }else{
+            if(!clip_open && run.health){
+                player_input(action>=0 && !(run.weapon && (buttons&PAD_R1))?0:buttons,edge);
+                if(run.on_foot){orbit_camera(edge,run.weapon && (buttons&PAD_R1));update_aim(buttons,edge);}
+                else {combat_cancel();counter_until[0]=counter_until[1]=0;}
+            }
+            drive_checkpoint(15);
+            if(!run.on_foot && engine_hp[run.vehicle_model])drive(buttons);
+            else if(!run.on_foot)run.speed=0;
+            engine_tick(run.vehicle_model,run.x,run.y,chassis_height-40);
+            run.vehicle_health=engine_hp[run.vehicle_model];
+            visible_damage=0;
+            recover_submerged_vehicle();
+            health_tick();
+            int heading=run.on_foot?run.player_heading:run.heading;
+            if(run.on_foot && (clip_open || (buttons&PAD_R3)))heading=(heading+2048)&4095;
+            if(run.on_foot)chase_initialized=0;
+            else if(!clip_open)chase_camera(edge);
+            heading=(heading+run.orbit_yaw)&4095;
+            cam_s=isin(heading); cam_c=icos(heading);
+            int distance=480; eye_height=200+run.orbit_pitch; view_s=isin(heading-run.heading); view_c=icos(heading-run.heading);
+            static int camera_mode;
+            if(!run.on_foot && (edge&PAD_SELECT) && !(buttons&(PAD_L1|PAD_L2)))camera_mode=(camera_mode+1)%3;
+            if(!run.on_foot && camera_mode)distance=camera_mode==1?350:610;
+            if(!run.on_foot && (buttons&(PAD_L2|PAD_R2)) && !(buttons&PAD_SELECT)){
+                int look=(buttons&PAD_L2)?((buttons&PAD_R2)?2048:-1024):1024;
+                heading=(heading+look)&4095;cam_s=isin(heading);cam_c=icos(heading);
+                view_s=isin(heading-run.heading);view_c=icos(heading-run.heading);
+            }
+            if (!run.on_foot && (run.buttons & PAD_R3)) {
+                // Inspect the damaged side from just outside the body.
+                int s=direction_x, c=direction_y;
+                if(!s && !c){s=-2896;c=-2896;}
+                int heading_s=cam_s, heading_c=cam_c;
+                cam_s=(s*heading_c+c*heading_s)>>12;
+                cam_c=(c*heading_c-s*heading_s)>>12;
+                view_s=s;view_c=c;distance=315;eye_height=95;
+            }
+            camera_heading=heading;
+            int focus_y=run.on_foot?run.player_y:run.y;
+            if(run.on_foot){
+                if(aiming){
+                    int x=run.player_x+(cam_c*28>>12),y=focus_y-(cam_s*28>>12);
+                    if(camera_obstacle(x,y,foot_height+96)){x=run.player_x;y=focus_y;}
+                    place_camera(108,foot_height+96,x,y,foot_height+58);
+                    pitch_s=isin(-run.orbit_pitch);pitch_c=icos(-run.orbit_pitch);
+                }else place_camera(225,foot_height+100+run.orbit_pitch/2,run.player_x,focus_y,foot_height+58);
+            }else place_camera(distance,eye_height+chassis_height-40,run.x,focus_y,chassis_height);
+            if(run.on_foot && !run.jump_phase && !clip_open && run.health)fight_input(buttons,edge);
+            support_ceiling=(run.on_foot?foot_height:chassis_height-40)+16;
+            support_depth=(pitch_c*resolved_distance-pitch_s*((run.on_foot?foot_height:chassis_height)-eye_height))>>14;
+            if(!run.on_foot){
+                // Enclose the car in depth at every chase-camera heading. A long
+                // supporting triangle can have its centroid behind the camera
+                // while still covering the bonnet or tyres on screen.
+                int extent=vehicle_half(run.vehicle_model,1)+vehicle_half(run.vehicle_model,0);
+                vehicle_floor_bucket=support_depth+(extent>>2)+8;
+            }else vehicle_floor_bucket=support_depth+24;
+            drive_checkpoint(16);
+            used=0;
+            view(0);
+            prepare_parked_ground(run.on_foot?run.player_x:run.x,focus_y);
+            street_fx(buttons);
+            if(!run.on_foot || (abs(run.player_x-run.x)<16*UNIT && abs(run.player_y-run.y)<16*UNIT)){
+                int light=street_shade;
+                if(blast_tick[run.vehicle_model])street_shade=light/3;
+                draw_player_vehicle();
+                street_shade=light;
+            }
+            view(0);
+            find_posts(cam_x,cam_y);
+            street_people();patrol_tick();ambulance_tick();
+            configure_view(&world_view);
+            if(ground_prepared<2)draw_resident_landmarks(run.on_foot?run.player_x:run.x,focus_y);
+            drive_checkpoint(17);
+            draw_close_palms(run.on_foot?run.player_x:run.x,focus_y);
+            configure_view(&world_view);city_render(run.on_foot?run.player_x:run.x,focus_y);
+            {
+                int pole_range=(lower_detail || detailed(run.on_foot?run.player_x:run.x,focus_y)?24:48)*UNIT;
+                for(unsigned j=0;j<nearby_post_count;j++){
+                    unsigned i=nearby_posts[j];const struct Post *p=posts+i;
+                    int extent=p->model>=4?13*UNIT:160;
+                    if(!visible_bounds(p->x-extent,p->y-extent,p->x+extent,p->y+extent,p->model>=4?48*UNIT:pole_range))continue;
+                    MATRIX m=world_view;int dx=p->x-cam_x,dy=p->y-cam_y,dz=p->z-eye_height;
+                    int tilt=post_tilt(i),sn=isin(tilt),cs=icos(tilt);
+                    int pivot_y=(p->by*p->c-p->bx*p->s)>>12;
+                    for(int k=0;k<3;k++){
+                        int a=m.m[k][0],b=m.m[k][1],up=m.m[k][2];
+                        m.t[k]=(a*dx+b*dy+up*dz)>>12;
+                        m.m[k][0]=(a*p->c+b*p->s)>>12;m.m[k][1]=(b*p->c-a*p->s)>>12;
+                        if(tilt){
+                            int along=m.m[k][1];
+                            m.m[k][1]=(along*cs-up*sn)>>12;m.m[k][2]=(along*sn+up*cs)>>12;
+                            m.t[k]+=((along-m.m[k][1])*pivot_y+(up-m.m[k][2])*p->bz)>>12;
+                        }
+                    }
+                    configure_view(&m);
+                    if(p->model>=4 && !tilt)signal_lights(p,last_clock);
+                    render_mesh(signal_meshes+p->model,0);
+                }
+            }
+            drive_checkpoint(18);
+            draw_pools();
+            if(run.on_foot){
+                view_s=isin(heading-run.heading);view_c=icos(heading-run.heading);
+            }
+            if(run.on_foot){
+                view_s=isin(heading-run.player_heading);view_c=icos(heading-run.player_heading);view(2);
+                struct Mesh player={fight_pose(buttons),player_faces,COUNT(pose_vertex),COUNT(player_faces)};
+                render_mesh(&player,0);
+                if(run.weapon && !clip_open && run.health){
+                    struct Mesh gun=weapon_meshes[run.weapon-1];
+                    struct Point moved[COUNT(chromegun_points)>COUNT(colt45_points)?COUNT(chromegun_points):COUNT(colt45_points)];
+                    struct Point hand=player.points[HAND_VERTEX];
+                    for(int i=0;i<gun.points_n;i++){
+                        struct Point p=gun.points[i];
+                        moved[i]=(struct Point){hand.x+p.x,hand.y+((arm_c*p.y-arm_s*p.z)>>12),hand.z+((arm_s*p.y+arm_c*p.z)>>12),0};
+                    }
+                    gun.points=moved;render_mesh(&gun,0);
+                }
+            }
+            drive_checkpoint(19);
+            int in_route=detailed(run.on_foot?run.player_x:run.x,focus_y);
+            const char *label=in_route?(run.stage==1?"TURN BACK":"OCEAN DRIVE"):"VICE CITY";
+            update_wanted();
+            const char *objective=run.death_until?"WASTED":VSync(-1)<busted_until?"BUSTED":!in_route?"FREE DRIVE":run.stage==0?"NORTH CHECKPOINT":
+                                  run.stage==1?"RETURN TO START":"ROUTE COMPLETE";
+            char indicator[]="GEAR 1";
+            indicator[5]=run.gear?'0'+run.gear:'R';
+            void *next=FntSort(order,hud_packets,8,8,clip_open?clips[clip_index].package:label);
+            next=FntSort(order,next,8,22,clip_open?clips[clip_index].name:run.on_foot?"TOMMY   ON FOOT":indicator);
+            if(!clip_open){
+                int x=run.on_foot?run.player_x:run.x;
+                int y=run.on_foot?run.player_y:run.y;
+                unsigned ax=(abs(x)*100+UNIT/2)/UNIT,ay=(abs(y)*100+UNIT/2)/UNIT;
+                char coordinates[48];
+                sprintf(coordinates,"X %s%u.%02u Y %s%u.%02u",x<0?"-":"",ax/100,ax%100,y<0?"-":"",ay/100,ay%100);
+                next=FntSort(order,next,8,32,objective);
+                next=FntSort(order,next,8,42,coordinates);
+            }
+            if(!run.on_foot){
+                const char *name=run.radio?stations[run.radio-1].name:"RADIO OFF";
+                int banner=run.radio && VSync(-1)<radio_banner_until;
+                next=FntSort(order,next,160-4*(int)strlen(name),banner?30:8,name);
+                if(banner){
+                    struct TextureTile tile=radio_icons[run.radio-1];
+                    hud_quad(&radio_logo,tile,tile.u,tile.v,64,148,4,24,24,0xffffff);
+                }
+            }
+            if(!clip_open){fight_hud(minute_of_day);draw_aim();road_view(1);}
+            if(clip_open)FntSort(order,next,8,214,clips[clip_index].frames?"D-PAD BROWSE  X PLAY  SELECT BACK":"ORIGINAL RIG REQUIRED  SELECT BACK");
+        }
+        run.clip_preview=clip_open && loaded_clip==clip_index;
+
+        drive_checkpoint(20);
+        vehicle_audio(run.on_foot?buttons:run.buttons,edge,map_open || trainer_menu);
+        RECT full={0,0,0,0};
+        setTexWindow(&hud_window,&full); addPrim(order,&hud_window);
+        run.signal_lights=visible_signals;run.reverse_lights=visible_reverse;run.damage_particles=visible_damage;
+        while(pending_display_y>=0)VSync(0);
+        int now=VSync(-1);
+        if (previous) {
+            int elapsed=now-previous;
+            if(!map_open && !trainer_menu && !clip_open){
+                // One CD seek cannot change the LOD. Consecutive slow frames
+                // lower detail; sustained spare time restores it.
+                heavy_frames=bound(heavy_frames+(elapsed>3?2:elapsed<3 && !ground_reused?-1:0),0,12);
+                frame_pressure=bound(frame_pressure+(elapsed>TARGET_VBLANKS?2:elapsed<TARGET_VBLANKS && !ground_reused?-1:0),0,12);
+                if(frame_pressure>=8)lower_detail=1;
+                else if(frame_pressure==0)lower_detail=0;
+            }
+            run.vblanks+=elapsed;
+            if(elapsed>run.worst)run.worst=elapsed;
+        }
+        run.trainer_active=trainer_menu;run.map_active=map_open;run.map_zoomed=map_zoom;run.map_center_x=map_x;
+        previous=now; run.camera_distance=resolved_distance;run.camera_obstacle=resolved_obstacle;
+        drive_checkpoint(21);
+        run.frames++;
+        PutDrawEnv(draw+frame);
+        if(used>run.max_packets)run.max_packets=used;
+        SetDispMask(1);DrawOTag(order+ORDER_SIZE-1);
+        drive_checkpoint(23);
+        frame^=1;
+    }
+}
