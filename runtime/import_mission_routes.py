@@ -56,15 +56,57 @@ def export():
              (alley,"FIND THE CHEF IN THE ALLEY"),(alley,"DEFEAT THE CHEF"),
              (alley,"PICK UP THE PHONE"),(lance_car,"GET IN LANCES CAR"),
              (gunshop,"DRIVE LANCE TO AMMU-NATION"),(hotel,"RETURN TO OCEAN VIEW")]
+    def thread_rows(name):
+        return next(list(decode(block,operand_spec())) for _,block in mission_blocks(data)
+                    if b"\xa4\x03"+name.encode()+b"\0" in block)
+    jury=thread_rows("LAWYER3")
+    riot=thread_rows("LAWYER4")
+    def spawned_cars(thread,model):
+        return [tuple(value for kind,value in args[1:4]) for _,op,args in thread
+                if op==0xa5 and args[0][1]==model]
+    def reward_for(thread):
+        value,=[args[1][1] for _,op,args in thread if op==0x109]
+        return value
+    factory=next(tuple(v[1] for v in args[:3]) for _,op,args in riot
+                 if op==0x18a and all(isinstance(v,tuple) and v[0]==6 for v in args[:3]))
+    rows += [(office,"JURY FURY - VISIT KEN"),(spawned_cars(jury,175)[0],"DAMAGE THE ADMIRAL"),
+             (spawned_cars(jury,135)[0],"DAMAGE THE SENTINEL"),(office,"RIOT - VISIT KEN"),
+             (tuple(next(args[1][1] for _,cmd,args in riot if cmd==5 and args[0]==(2,g)) for g in (396,400,404)),"PICK UP WORK CLOTHES"),(factory,"START A FIGHT AT THE FACTORY")]
+    rows += [(pos,"DESTROY THE SPAND EXPRESS VAN") for pos in spawned_cars(riot,213)]
+    if len(rows)!=23:raise ValueError("Unexpected lawyer mission objective count")
     origin = (216.6577148, -1275.393677, 9.697433472)
+    # The main script installs seven for-sale pickups directly at game start.
+    main_entry=0
+    for _ in range(3):
+        main_entry=struct.unpack_from("<I",data,main_entry+3)[0]
+    main_end=next(mission_blocks(data))[0]
+    values={}
+    houses=[]
+    for _,opcode,args in decode(data[main_entry:main_end],operand_spec()):
+        if opcode in (4,5) and args[1][0] in (1,4,5,6):
+            values[args[0]]=args[1][1]
+        if opcode==0x518:
+            xyz=[round((values[arg]-base)*64) for arg,base in zip(args[:3],origin)]
+            houses.append((*xyz,values[args[3]]))
+    if len(houses)!=7:raise ValueError("Unexpected safehouse purchase table")
     with (root / "build/disc/mission_routes.h").open("w") as out:
+        workers=[tuple(v[1] for v in args[2:5]) for _,cmd,args in riot
+                 if cmd==0x9a and args[1][1] in (112,113)]
+        if len(workers)<4:raise ValueError("Missing factory workers")
+        print("static const int factory_workers[][3]={",file=out)
+        for pos in workers[:4]:
+            print("    {%d,%d,%d},"%tuple(round((v-o)*64) for v,o in zip(pos,origin)),file=out)
+        print("};",file=out)
+        print("static const struct Safehouse {int x,y,z,price;} safehouses[]={", file=out)
+        for house in houses:print("    {%d,%d,%d,%d},"%house,file=out)
+        print("};",file=out)
         x,y,z = (round((v-o)*64) for v,o in zip(start,origin))
         print(f"enum {{ INTRO_X={x}, INTRO_Y={y}, INTRO_Z={z} }};", file=out)
         print("static const struct MissionStop {int x,y,z; const char *text;} mission_stops[]={", file=out)
         for position, text in rows:
             x, y, z = (round((v-o)*64) for v, o in zip(position, origin))
             print(f'    {{{x},{y},{z},"{text}"}},', file=out)
-        print(f"}};\nenum {{ PARTY_REWARD={reward[0]}, BRAWL_REWARD={brawl_reward} }};", file=out)
+        print(f"}};\nenum {{ PARTY_REWARD={reward[0]}, BRAWL_REWARD={brawl_reward}, JURY_REWARD={reward_for(jury)}, RIOT_REWARD={reward_for(riot)} }};", file=out)
 
 
 if __name__ == "__main__":

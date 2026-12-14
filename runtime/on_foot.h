@@ -109,6 +109,7 @@ static void enter_nearest_car(void){
     int best=-1,nearest=UNIT*UNIT+1;
     for(int i=-1;i<2;i++){
         if(i>=0 && !traffic_hulls[i].active)continue;
+        if(i==0 && car_objective(run.story_step) && traffic_models[i]==target_owner)continue;
         int owner=i<0?run.vehicle_model:traffic_models[i];
         if(!engine_hp[owner])continue;
         int x=i<0?run.x:traffic_hulls[i].x,y=i<0?run.y:traffic_hulls[i].y;

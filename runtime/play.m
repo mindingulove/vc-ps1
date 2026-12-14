@@ -203,7 +203,7 @@ int main(int argc,char **argv){
         retro_run();
         if(ram && offset && offset+sizeof(struct State)<=retro_get_memory_size(RETRO_MEMORY_SYSTEM_RAM)){
             struct State *state=(struct State*)(ram+offset);
-            if(state->card_result==1 && state->map_active==1 && state->save_generation!=savedGeneration && state->save_generation>0){
+            if(state->save_generation!=savedGeneration && state->save_generation>0){
                 NSData *image=card?[NSData dataWithBytes:card length:cardSize]:nil;
                 if(!image || ![image writeToFile:cardPath options:NSDataWritingAtomic error:&cardError]){
                     fprintf(stderr,"Could not persist slot 1 card image\n");

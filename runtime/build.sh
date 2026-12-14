@@ -30,7 +30,7 @@ c++ -std=c++17 -O2 world/pack_page_views.cpp -o "$out/pack_page_views"
 uv run --script world/pack_surface_cover.py
 uv run --script world/pack_building_starts.py building-drive.bin
 uv run --script world/pack_arrivals.py building-drive.bin
-for lib in psxgpu psxgte psxcd psxspu psxetc psxapi c; do
+for lib in psxpress psxgpu psxgte psxcd psxspu psxetc psxapi c; do
     file="lib${lib}_exe_nogprel.a"
     "$llvm/llvm-objcopy" --strip-debug "$sdk/lib/libpsn00b/release/$file" "$out/libs/$file"
 done
@@ -38,8 +38,8 @@ done
 # consumed by the following instruction. Keep Clang from scheduling such loads.
 "$llvm/clang" --target=mipsel-none-elf -march=mips1 -mabi=32 -mno-abicalls -fno-pic -msoft-float -mno-check-zero-division -G0 -ffreestanding -Oz -mllvm -inline-threshold=12 -mllvm -disable-mips-delay-filler -I"$sdk/include/libpsn00b" -I"$out" -c runtime/main.c -o "$out/main.o"
 "$llvm/clang" --target=mipsel-none-elf -march=mips1 -msoft-float -mno-abicalls -c runtime/project.S -o "$out/project.o"
-ld.lld -m elf32ltsmip -T "$sdk/lib/libpsn00b/ldscripts/exe.ld" -u _start -Map="$out/ocean.map" "$out/main.o" "$out/project.o" -L"$out/libs" --start-group -lpsxgpu_exe_nogprel -lpsxgte_exe_nogprel -lpsxcd_exe_nogprel -lpsxspu_exe_nogprel -lpsxetc_exe_nogprel -lpsxapi_exe_nogprel -lc_exe_nogprel --end-group -o "$out/ocean.elf"
+ld.lld -m elf32ltsmip -T "$sdk/lib/libpsn00b/ldscripts/exe.ld" -u _start -Map="$out/ocean.map" "$out/main.o" "$out/project.o" -L"$out/libs" --start-group -lpsxpress_exe_nogprel -lpsxgpu_exe_nogprel -lpsxgte_exe_nogprel -lpsxcd_exe_nogprel -lpsxspu_exe_nogprel -lpsxetc_exe_nogprel -lpsxapi_exe_nogprel -lc_exe_nogprel --end-group -o "$out/ocean.elf"
 "$llvm/llvm-objcopy" -O binary "$out/ocean.elf" "$out/ocean.raw"
 python3 runtime/package.py "$out"
-(cd "$out" && ../../.deps/mkpsxiso/out/mkpsxiso -y disc.xml)
+sh runtime/package_disc.sh "$out"
 python3 runtime/export_iso.py "$out"

@@ -12,7 +12,7 @@ static const char *capture;
 static unsigned frame;
 static unsigned pressed,analog_device=RETRO_DEVICE_ANALOG,mouse_device=RETRO_DEVICE_MOUSE;
 static int steer_x,stick_x,stick_y,mouse_x,mouse_y,mouse_right,mouse_left;
-static int want_capture;
+static int want_capture,inspect_frame,inspected_movies;
 static const char *snapshot;
 #include "game_state.h"
 static void logger(enum retro_log_level level,const char *fmt,...) { va_list args; va_start(args,fmt); vfprintf(stderr,fmt,args); va_end(args); }
@@ -48,6 +48,19 @@ static bool env(unsigned cmd, void *data) {
     }
 }
 static void video(const void *data,unsigned w,unsigned h,size_t pitch) {
+    if(data && inspect_frame && w==320 && h==240){
+        const unsigned char *picture=data;
+        unsigned bytes=format==RETRO_PIXEL_FORMAT_XRGB8888?4:2;
+        int different=0;
+        for(unsigned x=48;x<288;x+=16){
+            int rows=0;
+            for(unsigned y=40;y<200;y+=4)
+                rows+=memcmp(picture+y*pitch+bytes*x,picture+y*pitch+bytes*(x-16),16*bytes)!=0;
+            different+=rows>1;
+        }
+        if(different<4){fprintf(stderr,"Repeated video strips in scene %d\n",inspect_frame);exit(1);}
+        inspected_movies|=1<<(inspect_frame-1);inspect_frame=0;
+    }
     if (!data || !want_capture) return;
     want_capture=0;
     FILE *out = fopen(snapshot ? snapshot : capture,"wb");
@@ -129,9 +142,11 @@ int main(int argc,char **argv){
     int min_boom=480, last_boom=480, shortened=0, cleared=0;
     int story_test=variant && !strcmp(variant,"mission-card");
     int brawl=variant && !strcmp(variant,"campaign-brawl");
+    int movies=variant && !strcmp(variant,"movie-inspection");
+    int lawyer=variant && !strcmp(variant,"campaign-lawyer");
     unsigned scenes_seen=0;
     int booted=0,menu_ticks=0,empty_checked=0;
-    for(frame=0;frame<9000;frame++){
+    for(frame=0;frame<(movies?18000:9000);frame++){
         retro_run();
         memcpy(&state,ram+address,sizeof(state));
         if(state.title_active==1 && state.frames==0){
@@ -143,12 +158,32 @@ int main(int argc,char **argv){
             else pressed=0;
             continue;
         }
+        if(movies && state.title_active==0){
+            static int seeded;
+            if(!seeded && state.frames>=4){
+                *(unsigned *)(ram+(strtoul(getenv("VC_MOVIE_QUEUE"),NULL,16)&0x1fffff))=0x7ff;
+                seeded=1;
+            }
+            pressed=0;
+            if((state.story_movie_frame==24 || state.story_movie_frame==76 || state.story_movie_frame==127) && state.story_movie)inspect_frame=state.story_movie;
+            if(state.story_movie_frame>=129 && state.story_movie)pressed=1u<<RETRO_DEVICE_ID_JOYPAD_B;
+            if(seeded && !state.story_movie && inspected_movies){
+                printf("Checked decoded images in movie mask %03x\n",inspected_movies);
+                return inspected_movies!=0x7ff;
+            }
+            continue;
+        }
         measure_story=story_test && state.story_movie==1 && state.story_movie_frame>160;
-        if((story_test || brawl) && state.story_movie){
+        if((story_test || brawl || lawyer) && state.story_movie){
             if(state.story_movie==1){
                 pressed=0;
                 if(state.story_movie_frame==240){snapshot="build/disc/opening-story.ppm";want_capture=1;}
                 if(state.story_movie_frame>=560)scenes_seen|=1;
+                continue;
+            }
+            if(lawyer && state.story_movie==10 && state.story_movie_frame<100){
+                if(state.story_movie_frame==96){snapshot="build/disc/jury-office.ppm";want_capture=1;}
+                pressed=0;
                 continue;
             }
             if(state.story_movie_frame>=10){
@@ -199,6 +234,58 @@ int main(int argc,char **argv){
             continue;
         }
         last_gameframe=state.frames;
+        if(variant && !strcmp(variant,"safehouse")){
+            struct State *live=(struct State *)(ram+address);
+            static int attempt;
+            pressed=0;
+            if(state.frames<5)continue;
+            if(++attempt>80)return 1;
+            live->on_foot=1;live->player_x=-49712;live->player_y=126656;
+            *(int *)(ram+(strtoul(getenv("VC_FOOT_HEIGHT"),NULL,16)&0x1fffff))=691;
+            if(attempt==7 && state.safehouses_owned)return 1;
+            if(attempt==8)live->money=1000;
+            if(attempt%6==4)pressed=1u<<RETRO_DEVICE_ID_JOYPAD_L3;
+            if(state.save_generation){
+                printf("Safehouse ownership mask %x, balance %d, card writes %d\n",state.safehouses_owned,state.money,state.save_generation);
+                return !(state.money==0 && state.safehouses_owned==64);
+            }
+            continue;
+        }
+        if(lawyer){
+            struct State *live=(struct State *)(ram+address);
+            static int last,ticks,failed;
+            const int marks[][3]={{-6250,28710,7},{-1751,15513,-19},{20464,95539,250},
+                {-6250,28710,7},{-7760,8953,-19},{5270,61491,109},
+                {4483,62291,141},{6115,62124,141},{6115,62380,141}};
+            int *ped=(int *)(ram+(strtoul(getenv("VC_PED_BODY"),NULL,16)&0x1fffff))+9;
+            int *ids=(int *)(ram+(strtoul(getenv("VC_ROSTER_IDS"),NULL,16)&0x1fffff));
+            int *hp=(int *)(ram+(strtoul(getenv("VC_ENGINE"),NULL,16)&0x1fffff));
+            int *hull=(int *)(ram+(strtoul(getenv("VC_TRAFFIC_HULL"),NULL,16)&0x1fffff));
+            pressed=0;
+            if(state.frames<5)continue;
+            if(!state.story_step){live->story_step=15;continue;}
+            int step=state.story_step;
+            if(step==24){printf("Jury Fury and Riot payout %d, scenes %x, retry %d\n",state.money,scenes_seen,failed);return !(state.money==1400 && scenes_seen==0x600 && failed==2 && state.story_suit==2);}
+            if(step<15 || step>23)return 1;
+            if(last!=step){last=step;ticks=0;}
+            if(++ticks>170){printf("Lawyer mission stalled at %d, ids %d %d %d\n",step,ids[0],ids[1],ids[2]);return 1;}
+            const int *point=marks[step-15];
+            live->on_foot=1;live->player_x=point[0]-140;live->player_y=point[1];
+            *(int *)(ram+(strtoul(getenv("VC_FOOT_HEIGHT"),NULL,16)&0x1fffff))=point[2];
+            if(step==15 && failed==1)failed=2;
+            if(step==16 && !failed && ticks>8 && ped[0]){ped[8]=100;failed=1;}
+            else if(step==20 && ticks>6 && ped[0]){ped[8]=25;ped[-1]=25;}
+            else if(step==16 || step==17 || step>=21){
+                int wanted=step==16?41:step==17?5:65;
+                if(hull[0] && abs(hull[1]-point[0])<128 && ticks>8 && ids[1]==wanted){
+                    if(step==16 && hp[1]==100){
+                        live->player_x=hull[1];live->player_y=hull[2]-80;live->player_heading=0;
+                        if(ticks%10==0)pressed=1u<<RETRO_DEVICE_ID_JOYPAD_A;
+                    }else hp[1]=step>=21?0:60;
+                }
+            }
+            continue;
+        }
         if(brawl){
             static int previous,waiting;
             struct State *live=(struct State *)(ram+address);

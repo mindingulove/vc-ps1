@@ -12,5 +12,6 @@ struct State {
     int sand_ruts,sand_dust,grass_tracks;
     int story_step,title_active,title_row,card_result,save_generation;
     int lance_car;
+    unsigned safehouses_owned;
     int story_movie,story_movie_frame,story_suit,story_passenger,passenger_x,passenger_y,passenger_z;
 };

@@ -177,6 +177,25 @@ static int fight_target(int move,int heading){
 
 static void blood_pool(int x,int y,int z);
 
+// Test the weapon ray against the mission vehicle in its own coordinate system.
+static int hit_mission_car(int move){
+    if(!car_objective(run.story_step) || target_step!=run.story_step ||
+       target_owner<0 || !traffic_hulls[0].active)return 0;
+    const struct TrafficHull *h=traffic_hulls;
+    if(abs(h->z-foot_height)>UNIT)return 0;
+    int s=isin(run.player_heading),c=icos(run.player_heading);
+    for(int d=0;d<=attacks[move].reach;d+=16){
+        int dx=run.player_x+((s*d)>>12)-h->x,dy=run.player_y+((c*d)>>12)-h->y;
+        if(abs((dx*h->c-dy*h->s)>>12)>vehicle_half(target_owner,0) ||
+           abs((dx*h->s+dy*h->c)>>12)>vehicle_half(target_owner,1))continue;
+        if(!clear_attack_path(s*d>>12,c*d>>12,d?d:1,0))return 0;
+        engine_hp[target_owner]=bound(engine_hp[target_owner]-(move<2?8:attacks[move].damage),0,100);
+        if(move<2)play_sound(7,SND_KICK,0x2300);
+        return 1;
+    }
+    return 0;
+}
+
 static void strike(int move){
     const struct Attack *a=attacks+move;
     int weapon=run.weapon;
@@ -193,7 +212,7 @@ static void strike(int move){
     for(int ray=0;ray<rays;ray++){
         int spread=rays==3?(1-ray)*51:0;
         int target=aiming && move>=2?aimed_target(move,spread):fight_target(move,run.player_heading+spread);
-        if(target<0)continue;
+        if(target<0){if(ray==0)hit_mission_car(move);continue;}
         struct PedBody *p=ped_bodies+target;
         int damage=a->damage;
         if(move<2){
@@ -254,7 +273,7 @@ static void fight_input(int buttons,int edge){
         int elapsed=now-action_start;
         const struct Attack *a=attacks+action;
         if(!hit_done && elapsed>=a->start && last_action_tick<=a->end){
-            if(action>=2 || fight_target(action,run.player_heading)>=0){strike(action);hit_done=1;}
+            if(action>=2 || car_objective(run.story_step) || fight_target(action,run.player_heading)>=0){strike(action);hit_done=1;}
         }
         last_action_tick=elapsed;
         if(elapsed>=combat_clips[action].ticks)action=-1;

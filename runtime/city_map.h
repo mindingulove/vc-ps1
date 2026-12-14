@@ -2,7 +2,7 @@
 static POLY_FT4 map_quads[64];
 static TILE map_background,map_destination,map_label,map_controls;
 static POLY_F3 map_marker;
-static TILE story_marker;
+static TILE story_marker,house_markers[COUNT(safehouses)];
 static int map_coord(int value,int axis){
     // Return 1/256 texel units so the HUD scrolls smoothly at driving speed.
     int origin=axis?3415:2897;
@@ -149,6 +149,14 @@ static void road_view(int hud){
                mx+((cs*3-sn*3)>>12),my+((sn*3+cs*3)>>12),
                mx-((cs*3+sn*3)>>12),my+((cs*3-sn*3)>>12));
         addPrim(order,&map_marker);
+    }
+    if(!hud){
+        for(unsigned i=0;i<COUNT(safehouses);i++){
+            int sx=left+(map_coord(safehouses[i].x,0)*span>>17);
+            int sy=top+(map_coord(safehouses[i].y,1)*span>>17);
+            if(sx>=x+2 && sx<x+w-2 && sy>=y+2 && sy<y+h-2)
+                map_panel(house_markers+i,sx-1,sy-1,3,3,45,210,run.safehouses_owned&(1u<<i)?240:65);
+        }
     }
     if(run.story_step>0 && run.story_step<=(int)COUNT(mission_stops)){
         const struct MissionStop *goal=mission_stops+run.story_step-1;

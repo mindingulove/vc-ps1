@@ -227,6 +227,7 @@ static void street_people(void){
     static int last_routes;
     if(routes!=last_routes){
         if(run.story_step==12)run.lance_car=-1;
+        target_owner=-1;
         for(int k=0;k<2;k++){impacted_cars[k]=(struct TrafficImpact){0};if(!ped_bodies[k].down_until){ped_bodies[k]=(struct PedBody){0};flee_steps[k]=0;}}
         for(int k=0;k<4;k++)walkers[k].active=0;
         was_active[0]=was_active[1]=0;
@@ -240,6 +241,19 @@ static void street_people(void){
             int owner=traffic_models[0];
             impacted_cars[0]=(struct TrafficImpact){.active=1,.empty=1,.x=car->x,.y=car->y,.z=car->z};
             ambient_request[owner]=10;run.lance_car=owner;
+        }
+    }
+    if(car_objective(run.story_step)){
+        const struct MissionStop *stop=mission_stops+run.story_step-1;
+        if((target_step!=run.story_step || target_owner<0) &&
+           abs(stop->x-px)<75*UNIT && abs(stop->y-py)<75*UNIT){
+            const char *model=run.story_step==16?"admiral":run.story_step==17?"sentinel":"spand";
+            for(unsigned id=0;id<COUNT(car_index);id++)if(!strcmp(model,car_index[id].name)){
+                target_owner=traffic_models[0];target_step=run.story_step;
+                impacted_cars[0]=(struct TrafficImpact){.active=1,.empty=1,.x=stop->x,.y=stop->y,.z=stop->z,.angle=1024};
+                ambient_request[target_owner]=id;
+                break;
+            }
         }
     }
     if(routes)update_routes(px,py);
@@ -271,7 +285,13 @@ static void street_people(void){
         }
         int z,reversing=0;
         if(driver)z=pulled_drivers[index].z;
-        else if(i==3 && run.story_step==10){
+        else if((i==2 || i==3) && run.story_step==20){
+            const int *point=factory_workers[(riot_hits>=2?2:0)+index];
+            x=point[0];y=point[1];z=point[2];pose=0;
+        }else if(i==3 && mission_actor(run.story_step)){
+            const struct MissionStop *stop=mission_stops+run.story_step-1;
+            x=stop->x+3*UNIT;y=stop->y+UNIT;z=stop->z;pose=0;
+        }else if(i==3 && run.story_step==10){
             const struct MissionStop *alley=mission_stops+9;
             x=alley->x;y=alley->y;z=alley->z;pose=0;
         }else if(routes){

@@ -96,7 +96,7 @@ static union {
 } projection_work;
 #define screen projection_work.vertices
 // Reserve a CD staging tail so the largest reads still leave room for foreground primitives.
-static union {struct Packet draw_packets[3840];uint32_t cd_words[3840*sizeof(struct Packet)/4];} command_arena;
+static union {struct Packet draw_packets[3696];uint32_t cd_words[3696*sizeof(struct Packet)/4];} command_arena;
 #define packets command_arena.draw_packets
 static int body_cache_frame=-2,body_cache_end;
 // Preserve close depth ordering and separate the final background layers.
@@ -153,6 +153,9 @@ static void boot_error(const char *label);
 #include "world_collision.h"
 
 #include "mission_routes.h"
+static int target_step, target_owner=-1, riot_hits, riot_deaths;
+static int car_objective(int step){return step==16 || step==17 || (step>=21 && step<=23);}
+static int mission_actor(int step){return step==16 || step==17;}
 #include "city_map.h"
 #include "arrival.h"
 
@@ -1849,7 +1852,7 @@ int main(void) {
                                                 font.crect->w*font.crect->h);
     int frame=boot_front, previous=0, last_buttons=0;
     for (;;) {
-        if(movie_queue || (run.story_suit && !suit_loaded)){play_story_movies(&frame);previous=last_buttons=read_buttons();}
+        if(movie_queue || (run.story_suit && suit_loaded!=run.story_suit)){play_story_movies(&frame);previous=last_buttons=read_buttons();}
         drive_checkpoint(11);
         building_eye_z=chassis_height/64;finish_building_read();
         if(arrival_requested<0 && (requested_action<0 || run.stream==NORTH_READING))north_tick();
@@ -2047,6 +2050,7 @@ int main(void) {
             }
             char indicator[]="GEAR 1";
             indicator[5]=run.gear?'0'+run.gear:'R';
+            if(!clip_open && !map_open)objective=safehouse_prompt(edge,objective);
             void *next=FntSort(order,hud_packets,8,8,clip_open?clips[clip_index].package:label);
             next=FntSort(order,next,8,22,clip_open?clips[clip_index].name:run.on_foot?"TOMMY   ON FOOT":indicator);
             if(!clip_open){

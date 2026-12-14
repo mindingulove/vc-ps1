@@ -1,5 +1,5 @@
 # /// script
-# dependencies = ["numpy", "scipy", "numba", "pillow"]
+# dependencies = ["numpy", "scipy", "numba", "pillow", "lz4"]
 # ///
 """Bake the opening retail cutscenes to small, independently decodable PS1 frames."""
 import functools
@@ -24,7 +24,9 @@ from gtaLib.dff import dff
 from gtaLib.txd import txd
 from import_animations import chunks
 
-W,H,FPS = 128,80,8
+from movie_mdec import encode
+
+W,H,FPS = 256,160,8
 # Camera and object paths use scene-local coordinates.
 SCENES = [
     ("int_a",(231.411,-1277.707,19.069),1),
@@ -36,6 +38,8 @@ SCENES = [
     ("law_2a",(141.441,-1366.722,12.163),6),
     ("law_2b",(476.972,-65.503,8.943),17),
     ("law_2c",(440.16,-567.62,10.03),0),
+    ("law_3",(141.441,-1366.722,12.163),6),
+    ("law_4",(141.441,-1366.722,12.163),6),
 ]
 
 
@@ -58,7 +62,7 @@ def object_model(name):
 
 
 @functools.lru_cache(maxsize=64)
-def textures(name):
+def textures(name,size=64):
     if name+".txd" not in models.entries:
         return {}
     obj=txd()
@@ -66,7 +70,7 @@ def textures(name):
     result={}
     for t in obj.native_textures:
         rgba=np.frombuffer(t.to_rgba(0),np.uint8).reshape(t.height,t.width,4)
-        result[t.name.lower()]=np.asarray(Image.fromarray(rgba).resize((64,64)))
+        result[t.name.lower()]=np.asarray(Image.fromarray(rgba).resize((size,size)))
     return result
 
 
@@ -156,22 +160,22 @@ def raster(image,depth,points,faces,uv,materials,tiles,eye,basis,focal):
                     u/=z0;v/=z1;w/=z2
                     inv=u+v+w
                     if inv<=depth[y,x]:continue
-                    tx=int(math.floor((poly[a,3]*u+poly[b,3]*v+poly[c,3]*w)*64/inv))%64
-                    ty=int(math.floor((poly[a,4]*u+poly[b,4]*v+poly[c,4]*w)*64/inv))%64
+                    tx=int(math.floor((poly[a,3]*u+poly[b,3]*v+poly[c,3]*w)*tiles.shape[1]/inv))%tiles.shape[1]
+                    ty=int(math.floor((poly[a,4]*u+poly[b,4]*v+poly[c,4]*w)*tiles.shape[1]/inv))%tiles.shape[1]
                     color=tiles[mat,ty,tx]
                     if color[3]<96:continue
                     image[y,x]=color[:3];depth[y,x]=inv
 
 class Geometry:
-    def __init__(self,g,dictionary):
+    def __init__(self,g,dictionary,size=64):
         self.points=np.array(g.vertices,np.float32)
         self.faces=np.array([(t.a,t.b,t.c) for t in g.triangles],np.int32)
         self.materials=np.array([t.material for t in g.triangles],np.int32)
         self.uv=np.array(g.uv_layers[0],np.float32) if g.uv_layers else np.zeros((len(self.points),2),np.float32)
         self.tiles=[]
         for m in g.materials:
-            tile=textures(dictionary).get(m.textures[0].name.lower()) if m.textures else None
-            if tile is None:tile=np.full((64,64,4),255,np.uint8)
+            tile=textures(dictionary,size).get(m.textures[0].name.lower()) if m.textures else None
+            if tile is None:tile=np.full((size,size,4),255,np.uint8)
             self.tiles.append((tile.astype(np.uint16)*np.array(m.color,np.uint16)//255).astype(np.uint8))
         self.tiles=np.array(self.tiles)
 
@@ -194,9 +198,14 @@ def animated(name,clip,times):
     for a in model.atomic_list:
         g=model.geometry_list[a.geometry]
         if not g.triangles:continue
-        geo=Geometry(g,name)
+        geo=Geometry(g,name,256)
         skin=g.extensions.get("skin")
+        geo.head=None
         if skin:
+            head=next((i for i,f in enumerate(model.frame_list) if f.name.lower()=="head"),None)
+            if head is not None:
+                geo.head=mats[:,head,:3,3]+np.array([0,0,1.08],np.float32)
+
             indices=[lookup[i] for i in range(skin.num_bones)]
             palette=mats[:,indices]@np.array(skin.bone_matrices,np.float32).transpose(0,2,1)
             ids=np.array(skin.vertex_bone_indices,np.int32)
@@ -282,29 +291,49 @@ def scene(name,center,interior,bank):
     background=backdrop(center,interior,name)
     audio=sound_blocks(game/"Audio"/(name+".mp3"),frames)
     start=bank.tell()//2048
+    last_eye=focus=None
+    zoom=1.0
+    speaker=-1
     for k,t in enumerate(times):
         fov,roll,eye,target=(curve(keys,t) for keys in camera)
         forward=target-eye;forward/=np.linalg.norm(forward)
+        focal=W*.5/np.tan(np.deg2rad(fov[0])*.5)
+        if name not in ("int_m","int_d"):
+            choices=[]
+            for index,(geo,_) in enumerate(actors):
+                if geo.head is None:continue
+                delta=geo.head[k]-eye
+                depth=delta@forward
+                if depth<.45:continue
+                direction=delta/np.linalg.norm(delta)
+                alignment=direction@forward
+                if alignment<.89:continue
+                score=alignment-.003*min(depth,12)+(.025 if index==speaker else 0)
+                choices.append((score,index,direction,depth))
+            if choices:
+                _,speaker,direction,depth=max(choices,key=lambda v:v[0])
+                # Aim just below the eyes. Keep some shoulder and hand motion in frame.
+                direction=direction.copy();direction[2]-=.13/depth
+                direction/=np.linalg.norm(direction)
+                factor=1.0 if last_eye is None or np.linalg.norm(eye-last_eye)>1.2 else .22
+                focus=direction if focus is None else focus+factor*(direction-focus)
+                zoom+=factor*(np.clip(40*depth/(.24*focal),1.0,3.2)-zoom)
+                forward=focus/np.linalg.norm(focus)
+                focal*=zoom
+            else:
+                focus=None;zoom=1.0;speaker=-1
+            last_eye=eye.copy()
         right=np.cross(forward,[0,0,1]);right/=max(np.linalg.norm(right),1e-8)
         up=np.cross(right,forward);angle=np.deg2rad(roll[0])
         basis=np.column_stack((right*np.cos(angle)+up*np.sin(angle),up*np.cos(angle)-right*np.sin(angle),forward))
         image=np.full((H,W,3),[80,117,154] if not interior else [51,55,74],np.uint8);depth=np.zeros((H,W),np.float32)
-        args=(image,depth,eye.astype(np.float32),np.ascontiguousarray(basis,np.float32),W*.5/np.tan(np.deg2rad(fov[0])*.5))
+        args=(image,depth,eye.astype(np.float32),np.ascontiguousarray(basis,np.float32),focal)
         for geo,pts in background:geo.draw(pts,args)
         # Cutscene objects are placed one metre above the camera track origin.
+        if name=="int_a":depth.fill(0)
         actor_args=(image,depth,args[2]-np.array([0,0,1],np.float32),args[3],args[4])
         for geo,pose in actors:geo.draw(pose(k),actor_args)
-        # Four local palettes keep skin tones and background detail within four CD sectors.
-        palettes=bytearray()
-        pixels=bytearray()
-        for band in np.vsplit(image,4):
-            frame=Image.fromarray(band).quantize(32,dither=Image.Dither.NONE)
-            pal=np.array(frame.getpalette()[:96],np.uint16).reshape(-1,3)>>3
-            palettes.extend((pal[:,0]|pal[:,1]<<5|pal[:,2]<<10).astype("<u2").tobytes().ljust(64,b"\0"))
-            indices=np.asarray(frame).reshape(-1,8).astype(np.uint64)
-            words=np.bitwise_or.reduce(indices<<(np.arange(8,dtype=np.uint64)*5),axis=1)
-            pixels.extend(words.astype("<u8").view(np.uint8).reshape(-1,8)[:,:5].tobytes())
-        bank.write(palettes+pixels+audio[k].tobytes())
+        bank.write(encode(image)+audio[k].tobytes())
         bank.write(bytes(-bank.tell()%2048))
     print(name,frames,"frames",flush=True)
     return start,frames
@@ -319,19 +348,19 @@ def surface_samples(name):
     return points,uv
 
 
-def wardrobe():
+def wardrobe(model,filename):
     # Transfer the original suit onto the topology shared by Tommy's gameplay poses.
     points,uv=surface_samples("player")
-    other,other_uv=surface_samples("player2")
+    other,other_uv=surface_samples(model)
     pixels=np.indices((64,64))[::-1].reshape(2,-1).T/63
     nearest=cKDTree(uv).query(pixels)[1]
     match=cKDTree(other).query(points[nearest])[1]
     x,y=np.rint(other_uv[match]*63).astype(int).T%64
-    color=textures("player2")["player2"][y,x,:3].reshape(64,64,3)
+    color=textures(model)[model][y,x,:3].reshape(64,64,3)
     rgb=color.astype(np.uint16)>>3
     r,g,b=rgb.transpose(2,0,1)
     words=r|(g<<5)|(b<<10)
-    (OUT/"story-suit.raw").write_bytes(np.where(words,words,32768).astype("<u2").tobytes())
+    (OUT/filename).write_bytes(np.where(words,words,32768).astype("<u2").tobytes())
 
 
 def passenger():
@@ -371,7 +400,7 @@ if __name__=="__main__":
     game=Path(sys.argv[1])
     models=Archive(game/"models/gta3.dir");cuts=Archive(game/"anim/cuts.dir")
     db=sqlite3.connect(ROOT/"build/world/vice-city.db")
-    wardrobe();passenger()
+    wardrobe("player2","story-suit.raw");wardrobe("player3","story-work.raw");passenger()
     if "--actors-only" in sys.argv:sys.exit(0)
     meta=[]
     with (OUT/"story.tmp").open("wb") as bank:
@@ -384,5 +413,6 @@ if __name__=="__main__":
                 center=yacht_origin+[.003,-1.381,3.149]
             meta.append(scene(name,np.array(center),interior,bank))
         bank.write((OUT/"story-suit.raw").read_bytes())
+        bank.write((OUT/"story-work.raw").read_bytes())
     (OUT/"story.tmp").replace(OUT/"story.bin")
     (OUT/"story_movies.h").write_text("static const struct {int sector,frames;} movies[]={"+",".join("{%d,%d}"%m for m in meta)+"};\n")

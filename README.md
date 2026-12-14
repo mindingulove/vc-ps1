@@ -26,7 +26,11 @@ The title screen opens before city assets load. Use Up/Down and Cross (arrow key
 - **Free Roam** starts on Ocean Drive with the original checkpoint loop.
 - **Load Game** restores the last manual save from memory card slot 1. Open the map and press Circle (Backspace on Mac) to save your position, travel mode, vehicle model, health, money, weapons, clock, story objective, outfit, and passenger state. The Mac frontend stores its card in `~/Library/Application Support/Vice City PS1/slot1.mcd`.
 
-Nine cutscenes use the PC camera tracks, animated models, and dialogue. The converter renders 128×80 frames at eight frames per second, uses a separate 32-color palette for each 20-line band, and encodes mono audio for the PS1 sound chip. The Party uses automatic boarding and drop-off. After The Party, return to Ken’s office to start Back Alley Brawl. Meet Kent at the Malibu on foot, defeat the chef, collect his phone, and take Lance’s Infernus to Ammu-Nation and Ocean View Hotel for $200. This adaptation omits the rival-chef ambush and shop tutorial. Playable progression ends at Ocean View Hotel.
+Eleven cutscenes use the PC camera tracks, animated models, and dialogue. Dialogue shots follow the actors’ head positions for tighter framing. The converter renders 256×160 frames at eight frames per second with 256×256 actor texture tiles. The PlayStation motion decoder plays the movies in 15-bit color.
+
+After The Party, meet Kent at the Malibu, defeat the chef, collect his phone, and drive Lance to Ammu-Nation and Ocean View Hotel for $200. Return to Ken for Jury Fury. Damage the Admiral and Sentinel while keeping the jurors alive to earn $400. In Riot, collect the work clothes, start the factory fight, then destroy the three Spand Express vans for $1,000. The PS1 adaptations use fewer simultaneous actors and vehicles. The hammer sequence, rival-chef ambush, and shop tutorial are omitted. Story progression currently ends after Riot.
+
+Seven safehouses use the original map coordinates and prices. Green dots on the full map indicate houses for sale. Walk to the entrance and press L3 (H on Mac) to buy. A cyan dot marks an owned house. Press L3 there to save to memory card.
 
 ![Back Alley Brawl in the PS1 emulator](docs/screenshots/back-alley-brawl.png)
 
