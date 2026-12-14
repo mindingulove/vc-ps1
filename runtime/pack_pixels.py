@@ -1,4 +1,5 @@
 """Build native PS1 texture pages, sharing exact pixel patterns and CLUTs."""
+from collections import Counter
 from pathlib import Path
 import re
 import struct
@@ -77,6 +78,22 @@ def tile(raw, fallback=None):
     return (x//64 | (y//256)<<4 | depth<<7, clut, (x%64)*(4>>depth), y%256)
 
 
+def hud_tile(raw):
+    # Reserve one 8-bit GPU tile per HUD icon, including the transparent texel.
+    colors = struct.unpack("<4096H", raw)
+    frequency = Counter(colors)
+    if len(frequency) <= 256:
+        return tile(raw)
+    palette = [value for value, _ in frequency.most_common() if value][:255]
+    lookup = {value:value for value in palette}
+    lookup[0] = 0
+    def distance(a, b):
+        return sum((((a >> shift) & 31) - ((b >> shift) & 31))**2 for shift in (0,5,10))
+    for value in frequency.keys() - lookup.keys():
+        lookup[value] = min(palette, key=lambda other:distance(value,other))
+    return tile(struct.pack("<4096H", *(lookup[value] for value in colors)))
+
+
 styles = {}
 def bind(ref, first, size=64, count=1):
     page, clut, u, v = ref
@@ -111,7 +128,7 @@ for name, first, size in [('taxi',240,32),('sentinel',244,32),('bfybe',248,64),
                           ('bmybe',249,64),('taxi_near',80,16),('sentinel_near',96,16)]:
     bind(tile(skin(actors,name+'_skin')), first, size, (64//size)**2)
 bind(tile(skin((out/"player.h").read_text(),"player_skin")),255)
-hud_icons=[tile(raw) for raw in chunks((out/"hud-icons.raw").read_bytes(),8192)]
+hud_icons=[hud_tile(raw) for raw in chunks((out/"hud-icons.raw").read_bytes(),8192)]
 hud_font=tile((out/"hud-glyphs.raw").read_bytes())
 radio_icons=[tile(raw) for raw in chunks((out/"radio-icons.raw").read_bytes(),8192)]
 bind(tile((out/"water-tile.raw").read_bytes()),55)
