@@ -1,6 +1,24 @@
 # Vice City on PlayStation 1
 
-Run `sh runtime/play.sh` from this directory on the Mac. For a standalone emulator, open `build/disc/ocean.cue` with `ocean.bin` beside it. Drive north past the hotel and return to the start to finish the checkpoint route.
+Build a playable PS1 port from your own installation of **classic Vice City for Windows**. The conversion runs locally. The source repository contains the runtime and conversion tools. The game files, converted assets, optional animation mod, and finished disc stay on your machine.
+
+## Build from the PC game on macOS
+
+Install Xcode Command Line Tools, Homebrew, and Blender (tested with Blender 5.2). Install the build tools once:
+
+```sh
+brew install uv ffmpeg cmake llvm lld
+```
+
+From this repository, pass the game folder containing `models/gta3.img`, `data`, `anim`, and `Audio`:
+
+```sh
+sh runtime/build_from_game.sh "/path/to/Grand Theft Auto Vice City"
+```
+
+The first build needs internet access for pinned DragonFF, Meshoptimizer, mkpsxiso, PSn00bSDK and Python dependencies. Allow several GB for local build files. Set `BLENDER` if Blender lives outside `/Applications/Blender.app`. The command imports the PC game, generates the Blender scenes, builds the PS1 executable, packs the disc, and checks the packaged files. Output is under `build/disc/`.
+
+Open **`build/disc/ocean.cue`** in a PS1 emulator, keeping `ocean.bin` alongside it. The default build targets emulator boot. For a developer checkout with SDL2 and the PCSX-ReARMed libretro core installed under `.deps/`, `sh runtime/play.sh` starts the bundled Mac frontend. The first driving route runs north past the hotel and back to the starting checkpoint.
 
 | Action | PlayStation pad | Mac emulator |
 | --- | --- | --- |
@@ -111,7 +129,7 @@ The chunk carries two clipped road meshes, the News Cafe, Starlite and Tides bui
 
 ## Retail collision inputs
 
-The exporter reads `oceandrv.col` from the retail IMG/DIR pair. Keep the retail `models/coll/generic.col` and `models/coll/vehicles.col` beside them under `build/retail/App_Executables/models/coll/`. All three inputs are present in this checkout.
+The exporter reads `oceandrv.col` from the retail IMG/DIR pair. Keep the retail `models/coll/generic.col` and `models/coll/vehicles.col` beside them under `build/retail/App_Executables/models/coll/`. The one-command build reads all three from the supplied game folder.
 
 The Infernus uses the 17 original body spheres and extra probes sampled from its ten collision faces. Movement and steering are swept together. Nearby hotel faces and boxes are tested as triangles, and the two palm trunks keep their placed, oriented collision boxes. Impact direction and location feed the existing dent system. The quarter-metre road grid and padded camera grids are PS1 approximations of the retail geometry. The resident block uses these detailed collision shapes. The northern extension uses the coarser contact grid described below.
 
@@ -148,7 +166,7 @@ Convert one extracted PC DFF into an editable Blender model. The ratio applies i
   --textures build/textures
 ```
 
-The archive supplies reVC runtime builds and supplemental TXDs. The retail PC game supplies city and vehicle models, map placement and collision. Extract the relevant DFFs and TXDs from its models/gta3.img using the matching gta3.dir index. Use the map IDE definitions to match model and dictionary names and IPL placements to reconstruct the street.
+The retail PC game supplies city and vehicle models, map placement, collision, and shared texture dictionaries. Extract the relevant DFFs and TXDs from its models/gta3.img using the matching gta3.dir index. Use the map IDE definitions to match model and dictionary names and IPL placements to reconstruct the street.
 
 ## Playable milestones
 

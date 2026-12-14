@@ -33,7 +33,8 @@ with tempfile.TemporaryDirectory(dir=out) as scratch, sqlite3.connect(root/"buil
     for model,tex,blend in (("oceanrda05_dy","generic","road"),("veg_palmkb5","generic","palm"),
                             ("od_clevelander_dy","od_hotels1","od_clevelander_dy-planar"),
                             ("infernus","infernus","infernus-planar"),("wheels","wheels","wheels")):
-        convert("models.py",tmp/(model+".dff"),tmp/(blend+".blend"),"--textures",tmp/tex,"--planar")
+        reduction = ["--ratio","1"] if blend=="road" else ["--planar"]
+        convert("models.py",tmp/(model+".dff"),tmp/(blend+".blend"),"--textures",tmp/tex,*reduction)
     convert("runtime/assemble_car.py",tmp/"wheels.blend",tmp/"infernus-assembled.blend",scene=tmp/"infernus-planar.blend")
     for name in ("road","palm","od_clevelander_dy-planar","infernus-assembled"):
         (tmp/(name+".blend")).replace(out/(name+".blend"))
