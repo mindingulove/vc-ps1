@@ -514,6 +514,38 @@ int main(int argc,char **argv){
             }
             continue;
         }
+        if(variant && !strncmp(variant,"power-corner-",13)){
+            static int start,origin[2],rear_ticks,front_ticks,peak,settled;
+            int model=!strcmp(variant+13,"fwd")?2:!strcmp(variant+13,"rwd")?5:10;
+            if(state.frames==4)*(int *)(ram+(strtoul(getenv("VC_ROSTER_REQUEST"),NULL,16)&0x1fffff))=model;
+            int id=*(int *)(ram+(strtoul(getenv("VC_ROSTER_IDS"),NULL,16)&0x1fffff));
+            if(id!=model)continue;
+            if(state.frames<5)continue;
+            if(!start){
+                start=state.frames;
+                memcpy(origin,ram+address,sizeof(origin));
+                ((struct State *)(ram+address))->speed=48;
+            }
+            // Hold clear asphalt under the car while leaving heading and velocity live.
+            memcpy(ram+address,origin,sizeof(origin));
+            int t=state.frames-start;
+            pressed=1u<<RETRO_DEVICE_ID_JOYPAD_B;
+            if(t<16)pressed|=1u<<RETRO_DEVICE_ID_JOYPAD_RIGHT;
+            if(t<=20){
+                if(state.sliding_wheels&10)front_ticks++;
+                if((state.sliding_wheels&5) && state.side_velocity< -256)rear_ticks++;
+                if(-state.side_velocity>peak)peak=-state.side_velocity;
+            }
+            if(t>=45 && abs(state.side_velocity)<256)settled=1;
+            if(t>=60){
+                printf("Powered corner model %d: %d front-slip, %d rear-slip ticks, peak outward speed %.2f, recovered %d\n",model,front_ticks,rear_ticks,peak/256.,settled);
+                if(!settled || front_ticks<4)return 1;
+                if(model==2)return rear_ticks>2 || peak>2*256;
+                if(model==5)return rear_ticks<4 || peak<6*256;
+                return peak>9*256;
+            }
+            continue;
+        }
         int van_test=-1;
         const char *van_turns[]={"pony-turn","moonbeam-turn","rumpo-turn","burrito-turn","mule-turn-left"};
         const int van_ids[]={12,17,36,64,13};
@@ -2732,7 +2764,7 @@ int main(int argc,char **argv){
             if(--braking==0)braked=(state.speed<start_speed);
         }
         double target_y=state.stage==0?32:state.y/64.-12;
-        double target_x=(state.stage==0?34:42)+0.21*target_y;
+        double target_x=(state.stage==0?34:41)+0.21*target_y;
         int desired=(int)lround(atan2(target_x-state.x/64.,target_y-state.y/64.)*4096/(2*M_PI));
         if(state.stage==2)desired=1024;
         int error=((desired-state.heading+6144)&4095)-2048;

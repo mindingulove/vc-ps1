@@ -334,6 +334,13 @@ static int tyre_motion(int buttons,int steer,int stunt_steer,int *side_step,int 
         slide_remaining=2048;
     }
     thrust=thrust*(60+engine_hp[run.vehicle_model]*40/100)/100;
+    // Under power a hard, fast turn consumes lateral grip on the driven axle.
+    // Blend by speed and steering so parking and gentle bends retain traction.
+    int corner_load=0;
+    if(thrust>0 && speed>0 && !reverse_slide){
+        int steering_load=bound(abs(steer)*384/d->steer_lock-96,0,256);
+        corner_load=steering_load*bound((speed/256-18)*8,0,256)/256;
+    }
     int fx=0,fy=0,torque=0,sliding=0,roll_grip=0;
     run.locked_wheels=run.spinning_wheels=0;
     for(int i=0;i<4 && contacts;i++){
@@ -350,6 +357,10 @@ static int tyre_motion(int buttons,int steer,int stunt_steer,int *side_step,int 
         if(sand)tyre_grip=tyre_grip*2/3;
         else if(supports[i].surface.kind==GRASS)tyre_grip=tyre_grip*3/4;
         int grip=tyre_grip*6*bias/(128*contacts);
+        if(driven&(1<<i)){
+            int reduction=d->drive=='4'?(front?32:75):front?100:185;
+            grip=grip*(256-corner_load*reduction/256)/256;
+        }
         if(reverse_slide)grip=grip*(front?2:3)/8;
         struct CornerDamage mount=crash_damage[run.vehicle_model].corner[i];
         grip=grip*(128-bound(abs(mount.x)+abs(mount.y),0,48))/128;
@@ -359,7 +370,6 @@ static int tyre_motion(int buttons,int steer,int stunt_steer,int *side_step,int 
         int forward=0;
         if(thrust && (driven&(1<<i)) && !locked){
             forward=thrust/drive_count;
-            right=bound(right,-grip,grip);
         }else{
             int brake=0;
             if(locked)brake=grip*2;
