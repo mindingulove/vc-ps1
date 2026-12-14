@@ -18,7 +18,13 @@ sh runtime/build_from_game.sh "/path/to/Grand Theft Auto Vice City"
 
 The first build needs internet access for pinned DragonFF, Meshoptimizer, mkpsxiso, PSn00bSDK and Python dependencies. Allow several GB for local build files. Set `BLENDER` if Blender lives outside `/Applications/Blender.app`. The command imports the PC game, generates the Blender scenes, builds the PS1 executable, packs the disc, and checks the packaged files. Output is under `build/disc/`.
 
-Open **`build/disc/ocean.cue`** in a PS1 emulator, keeping `ocean.bin` alongside it. The default build targets emulator boot. For a developer checkout with SDL2 and the PCSX-ReARMed libretro core installed under `.deps/`, `sh runtime/play.sh` starts the bundled Mac frontend. The first driving route runs north past the hotel and back to the starting checkpoint.
+Open **`build/disc/ocean.cue`** in a PS1 emulator, keeping `ocean.bin` alongside it. The default build targets emulator boot. For a developer checkout with SDL2 and the PCSX-ReARMed libretro core installed under `.deps/`, `sh runtime/play.sh` starts the bundled Mac frontend. ![Vice City PS1 main menu](docs/screenshots/title-menu.png)
+
+The title screen opens before city assets load. Use Up/Down and Cross (arrow keys and Enter on Mac).
+
+- **New Game** starts near Ken’s office. Follow the pink marker to play the Ocean View Hotel and The Party routes. Stop the car outside Pole Position for the $100 reward. These routes use coordinates and the reward from the local PC mission script. This version skips cutscenes, outfit changes, and passenger AI.
+- **Free Roam** starts on Ocean Drive with the original checkpoint loop.
+- **Load Game** restores the last manual save from memory card slot 1. Open the map and press Circle (Backspace on Mac) to save your position, travel mode, vehicle model, health, money, weapons, clock, and story objective. The Mac frontend stores its card in `~/Library/Application Support/Vice City PS1/slot1.mcd`.
 
 ## Gameplay
 
@@ -59,7 +65,7 @@ On foot, press Start for the animation catalog. Left or Right selects a clip, Up
 
 The clock advances one game minute per real second. L2 advances six hours and L1 cycles the seven imported timecycle tables. Sky and ambient shading interpolate between hourly entries. The renderer selects nearby exterior lights from the citywide retail placements. Traffic signals cycle at intersections, and cars use the headlight and taillight positions in their original models. Braking at speed produces tyre smoke, and a fresh dent emits impact sparks. The complete particle configuration and texture dictionary are on disc. Smoke, skid marks, explosions and blood pools use untextured primitives. Only the corona sprite is needed from the particle dictionary for lights.
 
-The actor bank contains the registered vehicle and pedestrian assets, shared wheels and additional character/cutscene assets. The northern block displays a parked Taxi and Sentinel and two pedestrians walking short sidewalk routes. The parked cars use rectangular contact bounds. Elsewhere on exterior streets, cars and pedestrians follow the retail route graph. Traffic signals, mission scripts, and driving the ambient cars remain future work.
+The actor bank contains the registered vehicle and pedestrian assets, shared wheels and additional character/cutscene assets. The northern block displays a parked Taxi and Sentinel and two pedestrians walking short sidewalk routes. The parked cars use rectangular contact bounds. Elsewhere on exterior streets, cars and pedestrians follow the retail route graph. The opening mission routes use imported script data. Full campaign scripting remains future work.
 
 ## Whole city
 
@@ -102,7 +108,7 @@ uv run --script world/pack_arrivals.py
 
 ## Current disc
 
-The disc boots into the resident Ocean Drive block with the approved planar hotel and the assembled Infernus. Each tyre samples a quarter-metre height and surface grid baked from the placed retail road COL and low hotel support surfaces. Four damped supports drive chassis height, pitch and roll, and move each wheel through its suspension travel. When a wheel crosses a raised curb, the contacted wheel and the local edge normal locate the body dent. A shallow approach climbs the curb using wheel suspension. A hard lateral impact scrubs speed and can dent the panel while preserving the direction of travel. Continue north past the checkpoint to enter the streamed block. The original return checkpoint still works. Each wheel retains its original mesh. The PS1 implementation uses LocalDentIII's rest-space smoothstep and contact-episode approach with integer math. Panel splitting, hinge failures and detached parts remain future work.
+Free Roam starts in the resident Ocean Drive block with the approved planar hotel and the assembled Infernus. Each tyre samples a quarter-metre height and surface grid baked from the placed retail road COL and low hotel support surfaces. Four damped supports drive chassis height, pitch and roll, and move each wheel through its suspension travel. When a wheel crosses a raised curb, the contacted wheel and the local edge normal locate the body dent. A shallow approach climbs the curb using wheel suspension. A hard lateral impact scrubs speed and can dent the panel while preserving the direction of travel. Continue north past the checkpoint to enter the streamed block. The original return checkpoint still works. Each wheel retains its original mesh. The PS1 implementation uses LocalDentIII's rest-space smoothstep and contact-episode approach with integer math. Panel splitting, hinge failures and detached parts remain future work.
 
 From this checkout, regenerate the packed level, build the disc and replay the controller test with:
 

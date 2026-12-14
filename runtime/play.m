@@ -30,6 +30,13 @@ static bool environment(unsigned cmd,void *data){
     case RETRO_ENVIRONMENT_GET_LOG_INTERFACE:
         ((struct retro_log_callback*)data)->log=core_log;
         return true;
+    case RETRO_ENVIRONMENT_GET_VARIABLE:{
+        struct retro_variable *option=data;
+        if(!strcmp(option->key,"pcsx_rearmed_memcard1"))option->value="libretro";
+        else if(!strcmp(option->key,"pcsx_rearmed_memcard2"))option->value="disabled";
+        else return false;
+        return true;
+    }
     case RETRO_ENVIRONMENT_SET_CONTROLLER_INFO:{
         const struct retro_controller_info *info=data;
         for(unsigned i=0;i<info[0].num_types;i++){
@@ -146,6 +153,21 @@ int main(int argc,char **argv){
     retro_set_input_poll(poll);retro_set_input_state(input);retro_init();
     struct retro_game_info game={.path=argv[1]};
     if(!retro_load_game(&game))return 4;
+    // PCSX-ReARMed exposes card 1 through libretro save RAM. The frontend
+    // owns persistence, including when the disc runs from a temporary folder.
+    NSString *cardDir=[NSHomeDirectory() stringByAppendingPathComponent:@"Library/Application Support/Vice City PS1"];
+    NSString *cardPath=[cardDir stringByAppendingPathComponent:@"slot1.mcd"];
+    NSError *cardError=nil;
+    [[NSFileManager defaultManager] createDirectoryAtPath:cardDir withIntermediateDirectories:YES attributes:nil error:&cardError];
+    size_t cardSize=retro_get_memory_size(RETRO_MEMORY_SAVE_RAM);
+    void *card=retro_get_memory_data(RETRO_MEMORY_SAVE_RAM);
+    NSData *stored=[NSData dataWithContentsOfFile:cardPath];
+    if((!stored && [[NSFileManager defaultManager] fileExistsAtPath:cardPath]) || (stored && (!card || stored.length!=cardSize))){
+        fprintf(stderr,"Cannot open slot 1 card image. Check %s\n",cardPath.fileSystemRepresentation);
+        return 5;
+    }
+    if(stored)memcpy(card,stored.bytes,cardSize);
+    int savedGeneration=0;
     retro_set_controller_port_device(0,analog_device);
     retro_set_controller_port_device(1,mouse_device);
     struct retro_system_av_info av;retro_get_system_av_info(&av);
@@ -175,10 +197,20 @@ int main(int argc,char **argv){
         if(!running)break;
         if(ram && offset && offset+sizeof(struct State)<=retro_get_memory_size(RETRO_MEMORY_SYSTEM_RAM)){
             struct State state;memcpy(&state,ram+offset,sizeof state);
-            foot_mode=state.on_foot;menu_mode=state.map_active||state.clip_preview||state.trainer_active;
+            foot_mode=state.on_foot;menu_mode=state.title_active||state.map_active||state.clip_preview||state.trainer_active;
         }
         int before=ram&&offset?((struct State*)(ram+offset))->frames:0;
         retro_run();
+        if(ram && offset && offset+sizeof(struct State)<=retro_get_memory_size(RETRO_MEMORY_SYSTEM_RAM)){
+            struct State *state=(struct State*)(ram+offset);
+            if(state->card_result==1 && state->map_active==1 && state->save_generation!=savedGeneration && state->save_generation>0){
+                NSData *image=card?[NSData dataWithBytes:card length:cardSize]:nil;
+                if(!image || ![image writeToFile:cardPath options:NSDataWritingAtomic error:&cardError]){
+                    fprintf(stderr,"Could not persist slot 1 card image\n");
+                    state->card_result=-1;
+                }else savedGeneration=state->save_generation;
+            }
+        }
         if(ram&&offset && before!=((struct State*)(ram+offset))->frames)mouse_dx=mouse_dy=0;
         if(wheel_ticks)wheel_ticks--;due+=freq/av.timing.fps;
         if(show_position && (!last_label || SDL_GetTicks()-last_label>=250)){

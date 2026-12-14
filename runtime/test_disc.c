@@ -18,6 +18,13 @@ static const char *snapshot;
 static void logger(enum retro_log_level level,const char *fmt,...) { va_list args; va_start(args,fmt); vfprintf(stderr,fmt,args); va_end(args); }
 static bool env(unsigned cmd, void *data) {
     switch(cmd) {
+    case RETRO_ENVIRONMENT_GET_VARIABLE:{
+        struct retro_variable *option=data;
+        if(!strcmp(option->key,"pcsx_rearmed_memcard1"))option->value="libretro";
+        else if(!strcmp(option->key,"pcsx_rearmed_memcard2"))option->value="disabled";
+        else return false;
+        return true;
+    }
     case RETRO_ENVIRONMENT_SET_CONTROLLER_INFO:{
         const struct retro_controller_info *info=data;
         for(unsigned i=0;i<info[0].num_types;i++){
@@ -119,10 +126,58 @@ int main(int argc,char **argv){
                  variant && !strcmp(variant,"south-camera")?4:0;
     int contact_frame=0,contact_x=0,contact_y=0,max_advance=0;
     int min_boom=480, last_boom=480, shortened=0, cleared=0;
+    int story_test=variant && !strcmp(variant,"mission-card");
+    int booted=0,menu_ticks=0,empty_checked=0;
     for(frame=0;frame<9000;frame++){
         retro_run();
         memcpy(&state,ram+address,sizeof(state));
+        if(state.title_active==1 && state.frames==0){
+            menu_ticks++;
+            if(story_test && !booted && menu_ticks==2){snapshot="build/disc/title-menu.ppm";want_capture=1;}
+            if(story_test && state.card_result<0 && !booted)empty_checked=1;
+            int row=story_test?(booted || !empty_checked?2:0):1;
+            if(menu_ticks%6==2)pressed=1u<<(state.title_row==row?RETRO_DEVICE_ID_JOYPAD_B:RETRO_DEVICE_ID_JOYPAD_DOWN);
+            else pressed=0;
+            continue;
+        }
         if(state.frames<1 || state.frames==last_gameframe)continue;
+        if(story_test){
+            static int last_step,seen;
+            pressed=0;
+            if(booted && state.frames>2){
+                printf("Loaded story step %d, money %d, position %d %d\n",state.story_step,state.money,state.x,state.y);
+                return !(state.story_step==7 && state.money==100 && abs(state.x+7588)<256 && abs(state.y+12794)<256);
+            }
+            if(!booted && state.frames>4 && state.story_step>0 && state.story_step<7){
+                const int marks[][3]={{-6250,28710,7},{412,-84,83},{-6250,28710,7},{-7792,8985,-19},{-29642,-5447,-166},{-7588,-12794,-19}};
+                int n=state.story_step-1;
+                if(state.story_step!=last_step){last_step=state.story_step;seen++;}
+                memcpy(ram+address,marks[n],2*sizeof(int));
+                int z=marks[n][2]+40;
+                memcpy(ram+(strtoul(getenv("VC_CHASSIS"),NULL,16)&0x1fffff),&z,4);
+            }else if(!booted && state.story_step==7){
+                if(seen!=6 || state.money!=100)return 1;
+                pressed=1u<<(state.map_active?RETRO_DEVICE_ID_JOYPAD_A:RETRO_DEVICE_ID_JOYPAD_START);
+                if(state.card_result<0){puts("Slot 1 write failed");return 1;}
+                if(state.save_generation){
+                    size_t bytes=retro_get_memory_size(RETRO_MEMORY_SAVE_RAM);
+                    void *card=retro_get_memory_data(RETRO_MEMORY_SAVE_RAM);
+                    if(!card || bytes!=128*1024)return 1;
+                    unsigned char *image=malloc(bytes);if(!image)return 1;
+                    memcpy(image,card,bytes);
+                    retro_unload_game();retro_deinit();retro_init();
+                    if(!retro_load_game(&game) || bytes!=retro_get_memory_size(RETRO_MEMORY_SAVE_RAM))return 1;
+                    memcpy(retro_get_memory_data(RETRO_MEMORY_SAVE_RAM),image,bytes);free(image);
+                    ram=retro_get_memory_data(RETRO_MEMORY_SYSTEM_RAM);
+                    booted=1;pressed=0;menu_ticks=0;last_gameframe=-1;
+                    puts("Saved completed story route to slot 1; rebooting");
+                    continue;
+                }
+            }
+            last_gameframe=state.frames;
+            if(state.frames>150)return 1;
+            continue;
+        }
         last_gameframe=state.frames;
         if(variant && !strcmp(variant,"wheel-scrape")){
             static int visible;
@@ -2000,7 +2055,7 @@ int main(int argc,char **argv){
             if(state.frames-seeded>150){printf("Streamed curb stalled at %.2f, contacts=%d\n",state.x/64.,state.solid_kind);return 1;}
             continue;
         }
-        if(variant && (!strcmp(variant,"combat") || !strcmp(variant,"gunshot-flee") || !strcmp(variant,"gunshot-death") || !strcmp(variant,"aim-target") || !strcmp(variant,"weapon-aim") || !strcmp(variant,"dakota") || !strcmp(variant,"ped-heavy") || !strcmp(variant,"ped-light") || !strcmp(variant,"traffic-signal") || !strcmp(variant,"bridge") || !strcmp(variant,"street-contact") || !strcmp(variant,"macalpin") || !strcmp(variant,"taxi") || !strcmp(variant,"city-drive") || !strcmp(variant,"city-curb") || !strcmp(variant,"beach") || !strcmp(variant,"storefront"))){
+        if(variant && (!strcmp(variant,"combat") || !strcmp(variant,"gunshot-flee") || !strcmp(variant,"gunshot-death") || !strcmp(variant,"aim-target") || !strcmp(variant,"weapon-aim") || !strcmp(variant,"dakota") || !strcmp(variant,"ped-hood") || !strcmp(variant,"ped-heavy") || !strcmp(variant,"ped-light") || !strcmp(variant,"traffic-signal") || !strcmp(variant,"bridge") || !strcmp(variant,"street-contact") || !strcmp(variant,"macalpin") || !strcmp(variant,"taxi") || !strcmp(variant,"city-drive") || !strcmp(variant,"city-curb") || !strcmp(variant,"beach") || !strcmp(variant,"storefront"))){
             static int point,remote_frame,remote_blanks,peak,previous,first_loads;
             static const int waypoints[][2]={{55,110},{65,150},{71,181},{76,219},{78,248},{80,276},{86,305},{93,324}};
             double x=state.x/64.,y=state.y/64.;

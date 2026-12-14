@@ -89,7 +89,12 @@ struct CityEntry {unsigned short sector;unsigned char count,stored;};
 #include "city_cd.h"
 enum { VEHICLE_POINTS=1400, WORLD_POINTS=CITY_MAX_POINTS>NORTH_MAX_POINTS?CITY_MAX_POINTS:NORTH_MAX_POINTS,
        ACTOR_POINTS=VEHICLE_POINTS>MAX_POINTS?VEHICLE_POINTS:MAX_POINTS };
-static struct Screen screen[WORLD_POINTS>ACTOR_POINTS?WORLD_POINTS:ACTOR_POINTS];
+// Collision simulation finishes before screen projection starts for the frame.
+static union {
+    struct Screen vertices[WORLD_POINTS>ACTOR_POINTS?WORLD_POINTS:ACTOR_POINTS];
+    short collision_offsets[WORLD_POINTS>ACTOR_POINTS?WORLD_POINTS:ACTOR_POINTS][3];
+} projection_work;
+#define screen projection_work.vertices
 // Reserve a CD staging tail so the largest reads still leave room for foreground primitives.
 static union {struct Packet draw_packets[4160];uint32_t cd_words[4160*sizeof(struct Packet)/4];} command_arena;
 #define packets command_arena.draw_packets
@@ -124,7 +129,7 @@ static int roster_drawing,traffic_mesh,rigid_actor,used,far_building_texture,act
 extern void setup_lens(int distance, int center_x, int center_y);
 extern void configure_view(const MATRIX *matrix);
 extern void project_batch(const struct Point*,struct Screen*,int);
-extern void project(const struct Point *points, struct Screen *screen, int count);
+extern void project(const struct Point *points, struct Screen *output, int count);
 
 static int roster_ids[3]={-1,-1,-1};
 static int handling_id(int owner){
@@ -147,6 +152,7 @@ static void boot_error(const char *label);
 #include "suspension.h"
 #include "world_collision.h"
 
+#include "mission_routes.h"
 #include "city_map.h"
 #include "arrival.h"
 
@@ -1705,6 +1711,7 @@ static void city_render(int px,int py){
 #include "radio.h"
 // Render into the hidden buffer, then leave the completed milestone on screen.
 static int boot_front;
+#include "title_menu.h"
 static void boot_page(const char *label, int car) {
     diag_step((label[0]-'0')*10+label[1]-'0',label);
     DrawSync(0);
@@ -1755,6 +1762,8 @@ static void init(void) {
     SetDispMask(1);
     diag_install();
     FntLoad(960,256);
+    struct SaveRecord saved;
+    title_menu(&saved);
     boot_stage("01 VIDEO READY - CD INIT");
     north_init();
     boot_stage("02 CD READY - PIXELS");
@@ -1787,6 +1796,8 @@ static void init(void) {
     boot_stage("08 SOUND READY - ARRIVALS");
     InterruptCallback(IRQ_SPU,radio_irq);
     has_arrivals=CdSearchFile(&arrival_file,"\\ARRIVALS.BIN;1")!=0;
+    if(run.title_row==2)restore_game(saved);
+    else if(run.story_step){run.x=INTRO_X;run.y=INTRO_Y;chassis_height=INTRO_Z+40;suspension_ready=0;}
     boot_stage("09 STARTING DRIVE");
 
 }
@@ -2026,6 +2037,23 @@ int main(void) {
             update_wanted();
             const char *objective=run.death_until?"WASTED":VSync(-1)<busted_until?"BUSTED":!in_route?"FREE DRIVE":run.stage==0?"NORTH CHECKPOINT":
                                   run.stage==1?"RETURN TO START":"ROUTE COMPLETE";
+            if(run.story_step && !clip_open){
+                int stop=run.story_step-1;
+                if(stop<(int)COUNT(mission_stops)){
+                    const struct MissionStop *goal=mission_stops+stop;
+                    if(run.death_until || VSync(-1)<busted_until){
+                        run.story_step=stop<2?1:3;
+                    }else{
+                        objective=goal->text;
+                        int z=run.on_foot?foot_height:chassis_height-40;
+                        if(abs(px-goal->x)<12*UNIT && abs(py-goal->y)<12*UNIT && abs(z-goal->z)<6*UNIT &&
+                           (stop!=5 || (!run.on_foot && abs(run.speed)<12))){
+                            run.story_step++;
+                            if(stop==5)run.money+=PARTY_REWARD;
+                        }
+                    }
+                }else objective="THE PARTY PASSED";
+            }
             char indicator[]="GEAR 1";
             indicator[5]=run.gear?'0'+run.gear:'R';
             void *next=FntSort(order,hud_packets,8,8,clip_open?clips[clip_index].package:label);

@@ -362,7 +362,7 @@ static int car_contact(int x, int y, int heading, int dx, int dy, int previous_h
       ey = (abs(s) * w + abs(c) * l) >> 12;
   int z = chassis_height;
   // Rotated hull offsets fit in 16 bits. World coordinates need 32 bits.
-  static short projected[COUNT(hull)][3];
+  _Static_assert(COUNT(hull)<=COUNT(projection_work.collision_offsets),"Hull projection capacity");
   unsigned prepared = 0;
   for (int j = 0; j < bin->count; j++) {
     const struct SolidFace *f = &solids[bin_ids[bin->first + j]];
@@ -371,7 +371,7 @@ static int car_contact(int x, int y, int heading, int dx, int dy, int previous_h
       continue;
     for (unsigned i = 0; i < COUNT(hull); i++) {
       struct HullProbe probe=vehicle_probe(i);const struct HullProbe *h=&probe;
-      short *offset = projected[i];
+      short *offset = projection_work.collision_offsets[i];
       if (i >= prepared) {
         offset[0] = (h->x * c + h->y * s) >> 12;
         offset[1] = (h->y * c - h->x * s) >> 12;

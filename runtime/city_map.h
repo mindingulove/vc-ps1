@@ -2,6 +2,7 @@
 static POLY_FT4 map_quads[64];
 static TILE map_background,map_destination,map_label,map_controls;
 static POLY_F3 map_marker;
+static TILE story_marker;
 static int map_coord(int value,int axis){
     // Return 1/256 texel units so the HUD scrolls smoothly at driving speed.
     int origin=axis?3415:2897;
@@ -13,6 +14,7 @@ static int player_map(int axis){
 static int preview_arrival,map_open,map_zoom,map_x,map_y,map_previous;
 
 static int arrival_ready(int destination);
+static int save_game(void);
 static void leave_arrival(void);
 static void map_input(int buttons){
     int edge=buttons & ~map_previous;
@@ -29,9 +31,12 @@ static void map_input(int buttons){
     if(edge & PAD_START){
         if(map_open)leave_arrival();
         map_open=!map_open;
-        if(map_open){preview_arrival=0;map_zoom=0;map_x=256;map_y=256;}
+        if(map_open){run.card_result=0;preview_arrival=0;map_zoom=0;map_x=256;map_y=256;}
     }
     if(!map_open)return;
+    if(edge&PAD_CIRCLE){
+        run.card_result=save_game()?1:-1;return;
+    }
     if(edge&PAD_R1){destination=(destination+1)%COUNT(destinations);preview_arrival=1;}
     if(edge&PAD_SQUARE){preview_arrival=1;travel_pending=1;return;}
     if(edge & PAD_CROSS){
@@ -145,6 +150,19 @@ static void road_view(int hud){
                mx-((cs*3+sn*3)>>12),my+((cs*3-sn*3)>>12));
         addPrim(order,&map_marker);
     }
+    if(run.story_step>0 && run.story_step<=(int)COUNT(mission_stops)){
+        const struct MissionStop *goal=mission_stops+run.story_step-1;
+        int dx=left+(map_coord(goal->x,0)*span>>17),dy=top+(map_coord(goal->y,1)*span>>17);
+        if(hud){
+            int a=dx-mx,b=dy-my;
+            dx=(a*cosine+b*sine)>>12;dy=(b*cosine-a*sine)>>12;
+            int limit=abs(dx)+abs(dy);
+            if(limit>25){dx=dx*25/limit;dy=dy*25/limit;}
+            dx+=mx;dy+=my;
+        }
+        if(dx>=x+2 && dx<x+w-2 && dy>=y+2 && dy<y+h-2)
+            map_panel(&story_marker,dx-2,dy-2,5,5,255,80,180);
+    }
     static int last_left,last_top,last_heading;
     static unsigned cached_strip;
     if(hud && cached_strip && left==last_left && top==last_top && heading==last_heading){
@@ -185,8 +203,8 @@ static void road_view(int hud){
 static void draw_city_map(void){
     // The ordering table draws the last inserted primitive first.
     void *next=FntSort(order,hud_packets,6,6,travel_pending?"LOADING STREET":destinations[destination].name);
-    FntSort(order,next,6,222,map_zoom?"D-PAD PAN   X OVERVIEW   START BACK":"X ZOOM   R1 PLACE   SQUARE GO");
+    FntSort(order,next,6,222,run.card_result>0?"GAME SAVED":run.card_result<0?"SAVE FAILED - CHECK CARD":map_zoom?"D-PAD PAN   X OVERVIEW   START BACK":"X ZOOM  R1 PLACE  SQ GO  O SAVE");
     map_panel(&map_label,3,3,6+8*strlen(travel_pending?"LOADING STREET":destinations[destination].name),13,28,28,28);
-    map_panel(&map_controls,3,219,6+8*strlen(map_zoom?"D-PAD PAN   X OVERVIEW   START BACK":"X ZOOM   R1 PLACE   SQUARE GO"),14,28,28,28);
+    map_panel(&map_controls,3,219,6+8*strlen(map_zoom?"D-PAD PAN   X OVERVIEW   START BACK":"X ZOOM  R1 PLACE  SQ GO  O SAVE"),14,28,28,28);
     road_view(0);
 }

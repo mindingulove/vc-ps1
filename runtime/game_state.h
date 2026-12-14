@@ -10,4 +10,5 @@ struct State {
     int jump_phase,jump_lift;
     unsigned near_building_slots,far_building_slots;
     int sand_ruts,sand_dust,grass_tracks;
+    int story_step,title_active,title_row,card_result,save_generation;
 };
