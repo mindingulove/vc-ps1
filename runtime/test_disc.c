@@ -151,11 +151,24 @@ int main(int argc,char **argv){
         memcpy(&state,ram+address,sizeof(state));
         if(state.title_active==1 && state.frames==0){
             menu_ticks++;
+            if(variant && !strcmp(variant,"title-idle") && menu_ticks<1100){
+                pressed=0;
+                continue;
+            }
             if(story_test && !booted && menu_ticks==2){snapshot="build/disc/title-menu.ppm";want_capture=1;}
             if(story_test && state.card_result<0 && !booted)empty_checked=1;
             int row=story_test?(booted || !empty_checked?2:0):1;
             if(menu_ticks%6==2)pressed=1u<<(state.title_row==row?RETRO_DEVICE_ID_JOYPAD_B:RETRO_DEVICE_ID_JOYPAD_DOWN);
             else pressed=0;
+            continue;
+        }
+        if(variant && !strcmp(variant,"title-idle")){
+            pressed=0;
+            if(menu_ticks>=1100 && state.frames>=5){
+                printf("Title idle survived %d VBlanks and reached Free Roam\n",menu_ticks);
+                return 0;
+            }
+            if(frame>2000)return 1;
             continue;
         }
         if(movies && state.title_active==0){

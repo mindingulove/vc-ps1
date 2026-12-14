@@ -88,11 +88,13 @@ static void restore_game(struct SaveRecord record){
     memcpy(total_ammo,record.ammo,sizeof(record.ammo));memcpy(clip_ammo,record.clips,sizeof(record.clips));
 }
 static void title_menu(struct SaveRecord *record){
+    diag_step(0,"TITLE CARD INIT");
     InitCARD(1);StartCARD();_bu_init();ChangeClearPAD(0);
     const char *items[]={"NEW GAME","FREE ROAM","LOAD GAME"};
     run.title_active=1;
     int previous=read_buttons();
     while(run.title_active){
+        diag_step(0,"TITLE MENU");
         int buttons=read_buttons(),edge=buttons&~previous;previous=buttons;
         if(edge&(PAD_UP|PAD_DOWN)){
             run.title_row=(run.title_row+((edge&PAD_UP)?2:1))%3;run.card_result=0;
