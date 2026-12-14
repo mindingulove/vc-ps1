@@ -48,6 +48,8 @@ static int save_game(void){
     record.player_heading=run.player_heading;record.foot_z=foot_height;record.model=roster_id;
     record.clock=minute_of_day;record.weapon=run.weapon;record.guns=owned_guns;
     memcpy(record.ammo,total_ammo,sizeof(record.ammo));memcpy(record.clips,clip_ammo,sizeof(record.clips));
+    record.reserved[0]=1;record.reserved[1]=run.story_suit;record.reserved[2]=run.story_passenger;
+    record.reserved[3]=run.passenger_x;record.reserved[4]=run.passenger_y;record.reserved[5]=run.passenger_z;
     record.checksum=save_checksum(&record);
     int ok=lseek(fd,slot==0?640:512,0)>=0 && write(fd,&record,128)==128;
     close(fd);
@@ -61,6 +63,12 @@ static int load_game(struct SaveRecord *record){
     return slot>=0;
 }
 static void restore_game(struct SaveRecord record){
+    run.story_suit=record.reserved[0]?record.reserved[1]:record.story_step>=5;
+    run.story_passenger=record.reserved[0]?record.reserved[2]:record.story_step==6?1:0;
+    run.passenger_x=record.reserved[0]?(int)record.reserved[3]:mission_stops[4].x+2*UNIT;
+    run.passenger_y=record.reserved[0]?(int)record.reserved[4]:mission_stops[4].y;
+    run.passenger_z=record.reserved[0]?(int)record.reserved[5]:mission_stops[4].z;
+    if(run.story_passenger==3)run.story_passenger=0;
     run.story_step=record.story_step;run.money=record.money;run.health=record.health;
     run.x=record.x;run.y=record.y;run.heading=record.heading;
     chassis_height=record.z+40;suspension_ready=0;

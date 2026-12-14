@@ -2,15 +2,18 @@ struct StreetModel { const struct Point *points; const struct Face *faces; int n
 #include "street_actors.h"
 #include "route_actors.h"
 #include "drivers.h"
-static void draw_seated_driver(int owner,const MATRIX *car,int z_offset){
+#include "story_passenger.h"
+static int passenger_depart;
+static void draw_occupant(int owner,const MATRIX *car,int z_offset,int mercedes){
     int id=handling_id(owner);
     if(!driver_seats[id].valid || car->t[2]>24*UNIT || car->t[2]<-2*UNIT)return;
     MATRIX seat=*car;
     for(int i=0;i<3;i++)
-        seat.t[i]+=(seat.m[i][0]*driver_seats[id].x+seat.m[i][1]*driver_seats[id].y+
+        seat.t[i]+=(seat.m[i][0]*(mercedes?-driver_seats[id].x:driver_seats[id].x)+seat.m[i][1]*driver_seats[id].y+
                     seat.m[i][2]*(driver_seats[id].z+z_offset))>>12;
     configure_view(&seat);
     struct Mesh mesh={driver_points,owner==run.vehicle_model?driver_faces:npc_driver_faces,COUNT(driver_points),COUNT(driver_faces)};
+    if(mercedes)mesh=(struct Mesh){mercedes_seated_points,mercedes_seated_faces,COUNT(mercedes_seated_points),COUNT(mercedes_seated_faces)};
     project_batch(mesh.points,screen,mesh.points_n);
     if(projected_depth_safe(screen,mesh.points_n,NEAR_PLANE))
         draw_rigid_faces(&mesh,0,mesh.faces_n,0,0,0);
@@ -19,6 +22,36 @@ static void draw_seated_driver(int owner,const MATRIX *car,int z_offset){
         draw_mesh_faces(&mesh,0,0,0,mesh.faces_n,0);
     }
     configure_view((MATRIX*)car);
+}
+static void draw_seated_driver(int owner,const MATRIX *car,int z_offset){
+    draw_occupant(owner,car,z_offset,0);
+}
+static void draw_player_occupants(int owner,const MATRIX *car,int z_offset){
+    if(!run.on_foot)draw_seated_driver(owner,car,z_offset);
+    if(run.story_passenger==2)draw_occupant(owner,car,z_offset,1);
+}
+static void story_companion(void){
+    int state=run.story_passenger;
+    if(state!=1 && state!=3)return;
+    int x=run.passenger_x,y=run.passenger_y;
+    if(state==1 && !run.on_foot && abs(x-run.x)<8*UNIT && abs(y-run.y)<8*UNIT &&
+       abs(chassis_height-40-run.passenger_z)<4*UNIT && abs(run.speed)<12 && driver_seats[handling_id(run.vehicle_model)].valid){
+        run.story_passenger=2;return;
+    }
+    if(state==3){
+        int elapsed=run.frames-passenger_depart;
+        if(elapsed>120){run.story_passenger=0;return;}
+
+    }
+    if(abs(x-cam_x)>40*UNIT || abs(y-cam_y)>40*UNIT)return;
+    struct GroundSample ground=ground_query(x,y,1,run.passenger_z);
+    int z=ground.kind && abs(ground.height-run.passenger_z)<3*UNIT?ground.height:run.passenger_z;
+    MATRIX m=world_view;
+    for(int i=0;i<3;i++)m.t[i]+=(m.m[i][0]*x+m.m[i][1]*y+m.m[i][2]*z)>>12;
+    if(m.t[2]<-UNIT)return;
+    configure_view(&m);
+    struct Mesh person={mercedes_standing_points,mercedes_standing_faces,COUNT(mercedes_standing_points),COUNT(mercedes_standing_faces)};
+    render_mesh(&person,0);configure_view(&world_view);
 }
 static const struct Wheel *rear_track_wheel(int side){
     if(!run.vehicle_model)return wheels+2*side;
@@ -446,7 +479,7 @@ static void draw_player_vehicle(void){
     if(roster_id>=0){
         for(int r=0;r<3;r++)car_view.t[r]+=car_view.m[r][2]*(roster_lift[roster_id]-40)>>12;
         configure_view(&car_view);
-        if(!run.on_foot)draw_seated_driver(run.vehicle_model,&car_view,0);
+        draw_player_occupants(run.vehicle_model,&car_view,0);
         engine_effects(run.vehicle_model,16);
         if(engine_hp[run.vehicle_model])car_lights(run.vehicle_model,traffic_eye[1],run.speed>=0 && (run.buttons&PAD_SQUARE),run.speed<0,0);
         configure_view(&car_view);
@@ -460,7 +493,7 @@ static void draw_player_vehicle(void){
         rolling=(struct WheelPose){wheels,car_view,run.front_roll,run.rear_roll,wheel_steer,1,run.vehicle_model};
         render_mesh(&hero,0);
         rolling.layout=0;
-        if(!run.on_foot)draw_seated_driver(0,&car_view,0);
+        draw_player_occupants(0,&car_view,0);
         return;
     }
     int k=run.vehicle_model-1;
@@ -469,7 +502,7 @@ static void draw_player_vehicle(void){
     for(int r=0;r<3;r++)m.t[r]-=m.m[r][2]*40>>12;
     configure_view(&m);
     traffic_eye[2]+=40;
-    if(!run.on_foot)draw_seated_driver(k+1,&m,roster_lift[handling_id(k+1)]);
+    draw_player_occupants(k+1,&m,roster_lift[handling_id(k+1)]);
     engine_effects(k+1,52);
     if(engine_hp[k+1])car_lights(k+1,traffic_eye[1],!run.on_foot && run.speed>=0 && (run.buttons&PAD_SQUARE),!run.on_foot && run.speed<0,traffic_wheels[1][k][0].z);
     traffic_groups=k?sentinel_groups:taxi_groups;traffic_group_count=k?COUNT(sentinel_groups):COUNT(taxi_groups);

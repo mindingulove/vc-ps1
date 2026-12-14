@@ -30,7 +30,7 @@ struct.pack_into("<I", header, 0x30, 0x801fff00)
     '<file name="SYSTEM.CNF" source="SYSTEM.CNF"/><file name="OCEAN.EXE" source="OCEAN.EXE"/>'
     '<file name="NORTH.BIN" source="north-mesh.bin"/>'
     + ''.join(f'<file name="{name}" source="{src}"/>' for name,src in [
-        ("CARS.BIN","cars-drive.bin"),("MOTORS.BIN","MOTORS.BIN"),("SOUNDS.BIN","sounds.bin"),("PIXELS.BIN","pixels.bin"),("COMSOUND.BIN","combat.spu"),("COMBAT.BIN","combat-poses.raw"),("CITY.BIN","city-stream.bin"),("BLDFAR.BIN","BLDSTART.BIN"),("BLDNEAR.BIN","building-drive.bin"),("ARRIVALS.BIN","ARRIVALS.BIN"),("PATHS.IPL","PATHS.IPL"),("POSES.BIN","POSES.BIN"),
+        ("STORY.BIN","story.bin"),("CARS.BIN","cars-drive.bin"),("MOTORS.BIN","MOTORS.BIN"),("SOUNDS.BIN","sounds.bin"),("PIXELS.BIN","pixels.bin"),("COMSOUND.BIN","combat.spu"),("COMBAT.BIN","combat-poses.raw"),("CITY.BIN","city-stream.bin"),("BLDFAR.BIN","BLDSTART.BIN"),("BLDNEAR.BIN","building-drive.bin"),("ARRIVALS.BIN","ARRIVALS.BIN"),("PATHS.IPL","PATHS.IPL"),("POSES.BIN","POSES.BIN"),
         ("PARTICLE.CFG","PARTICLE.CFG"),("PARTICLE.TXD","PARTICLE.TXD"),("TIMECYC.DAT","TIMECYC.DAT"),
         ("LIGHTS.JSN","lights.json")]+([] if os.environ.get("VC_RUNTIME_ONLY") == "1" else [
             ("ANIMS.BIN","ANIMS.BIN"),("ANIMIDX.JSN","animations.json"),

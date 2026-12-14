@@ -73,8 +73,9 @@ static void video(const void *data,unsigned w,unsigned h,size_t pitch) {
     fclose(out);
 }
 static FILE *sound_capture;
-static int peak;
+static int peak,measure_story,story_peak;
 static size_t batch(const int16_t *s,size_t n){
+    if(measure_story)for(size_t i=0;i<2*n;i++)if(abs(s[i])>story_peak)story_peak=abs(s[i]);
     if(sound_capture){
         for(size_t i=0;i<2*n;i++)if(abs(s[i])>peak)peak=abs(s[i]);
         fwrite(s,2*sizeof(*s),n,sound_capture);
@@ -127,6 +128,7 @@ int main(int argc,char **argv){
     int contact_frame=0,contact_x=0,contact_y=0,max_advance=0;
     int min_boom=480, last_boom=480, shortened=0, cleared=0;
     int story_test=variant && !strcmp(variant,"mission-card");
+    unsigned scenes_seen=0;
     int booted=0,menu_ticks=0,empty_checked=0;
     for(frame=0;frame<9000;frame++){
         retro_run();
@@ -140,18 +142,35 @@ int main(int argc,char **argv){
             else pressed=0;
             continue;
         }
+        measure_story=story_test && state.story_movie==1 && state.story_movie_frame>160;
+        if(story_test && state.story_movie){
+            if(state.story_movie==1){
+                pressed=0;
+                if(state.story_movie_frame==240){snapshot="build/disc/opening-story.ppm";want_capture=1;}
+                if(state.story_movie_frame>=560)scenes_seen|=1;
+                continue;
+            }
+            if(state.story_movie_frame>=10){
+                scenes_seen|=1u<<(state.story_movie-1);
+                pressed=1u<<RETRO_DEVICE_ID_JOYPAD_B;
+
+            }else pressed=0;
+            continue;
+        }
         if(state.frames<1 || state.frames==last_gameframe)continue;
         if(story_test){
             static int last_step,seen;
             pressed=0;
             if(booted && state.frames>2){
                 printf("Loaded story step %d, money %d, position %d %d\n",state.story_step,state.money,state.x,state.y);
-                return !(state.story_step==7 && state.money==100 && abs(state.x+7588)<256 && abs(state.y+12794)<256);
+                printf("Scenes %02x, dialogue peak %d, suit %d\n",scenes_seen,story_peak,state.story_suit);
+                return !(state.story_step==7 && state.story_suit && scenes_seen==63 && story_peak>2000 && state.money==100 && abs(state.x+7588)<256 && abs(state.y+12794)<256);
             }
             if(!booted && state.frames>4 && state.story_step>0 && state.story_step<7){
                 const int marks[][3]={{-6250,28710,7},{412,-84,83},{-6250,28710,7},{-7792,8985,-19},{-29642,-5447,-166},{-7588,-12794,-19}};
                 int n=state.story_step-1;
                 if(state.story_step!=last_step){last_step=state.story_step;seen++;}
+                if(n==5 && state.story_passenger!=2)n=4;
                 memcpy(ram+address,marks[n],2*sizeof(int));
                 int z=marks[n][2]+40;
                 memcpy(ram+(strtoul(getenv("VC_CHASSIS"),NULL,16)&0x1fffff),&z,4);

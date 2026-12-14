@@ -53,6 +53,7 @@ fresh_blender runtime/export_player.py -- "$VC_GAME_DIR"
 fresh_blender runtime/export_player.py -- "$VC_GAME_DIR" --combat-only
 python3 runtime/export_combat.py "$VC_GAME_DIR"
 uv run --no-project --with numpy python runtime/export_radio.py "$VC_GAME_DIR"
+OPENBLAS_NUM_THREADS=1 uv run --script runtime/story_assets.py "$VC_GAME_DIR"
 uv run --no-project --with numpy sh runtime/build.sh
 python3 runtime/check_imports.py
 echo "Disc ready: $PWD/$disc/ocean.cue"

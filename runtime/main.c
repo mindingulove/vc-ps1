@@ -96,7 +96,7 @@ static union {
 } projection_work;
 #define screen projection_work.vertices
 // Reserve a CD staging tail so the largest reads still leave room for foreground primitives.
-static union {struct Packet draw_packets[4160];uint32_t cd_words[4160*sizeof(struct Packet)/4];} command_arena;
+static union {struct Packet draw_packets[3984];uint32_t cd_words[3984*sizeof(struct Packet)/4];} command_arena;
 #define packets command_arena.draw_packets
 static int body_cache_frame=-2,body_cache_end;
 // Preserve close depth ordering and separate the final background layers.
@@ -1739,6 +1739,8 @@ static void boot_error(const char *label) {
     diag_report(label);
 }
 
+#include "story_playback.h"
+
 static void init(void) {
     init_world_styles();
     ResetGraph(0);
@@ -1767,6 +1769,7 @@ static void init(void) {
     boot_stage("01 VIDEO READY - CD INIT");
     north_init();
     boot_stage("02 CD READY - PIXELS");
+    if(!CdSearchFile(&movie_file,"\\STORY.BIN;1"))boot_error("ERROR STORY.BIN");
     radio_available=CdSearchFile(&radio_file,"\\RADIO.BIN;1")!=0;
     CdlFILE pixels;
     if(!CdSearchFile(&pixels,"\\PIXELS.BIN;1") || pixels.size!=PIXEL_FILE_BYTES)boot_error("ERROR PIXELS.BIN SIZE OR FILE");
@@ -1797,7 +1800,7 @@ static void init(void) {
     InterruptCallback(IRQ_SPU,radio_irq);
     has_arrivals=CdSearchFile(&arrival_file,"\\ARRIVALS.BIN;1")!=0;
     if(run.title_row==2)restore_game(saved);
-    else if(run.story_step){run.x=INTRO_X;run.y=INTRO_Y;chassis_height=INTRO_Z+40;suspension_ready=0;}
+    else if(run.story_step){movie_queue=7;run.x=INTRO_X;run.y=INTRO_Y;chassis_height=INTRO_Z+40;suspension_ready=0;}
     boot_stage("09 STARTING DRIVE");
 
 }
@@ -1845,6 +1848,7 @@ int main(void) {
                                                 font.crect->w*font.crect->h);
     int frame=boot_front, previous=0, last_buttons=0;
     for (;;) {
+        if(movie_queue || (run.story_suit && !suit_loaded)){play_story_movies(&frame);previous=last_buttons=read_buttons();}
         drive_checkpoint(11);
         building_eye_z=chassis_height/64;finish_building_read();
         if(arrival_requested<0 && (requested_action<0 || run.stream==NORTH_READING))north_tick();
@@ -1981,7 +1985,7 @@ int main(void) {
             }
             view(0);
             find_posts(cam_x,cam_y);
-            street_people();patrol_tick();ambulance_tick();
+            street_people();story_companion();patrol_tick();ambulance_tick();
             configure_view(&world_view);
             if(ground_prepared<2)draw_resident_landmarks(run.on_foot?run.player_x:run.x,focus_y);
             drive_checkpoint(17);
@@ -2042,14 +2046,23 @@ int main(void) {
                 if(stop<(int)COUNT(mission_stops)){
                     const struct MissionStop *goal=mission_stops+stop;
                     if(run.death_until || VSync(-1)<busted_until){
-                        run.story_step=stop<2?1:3;
+                        run.story_step=stop<2?1:3;run.story_passenger=0;
                     }else{
                         objective=goal->text;
+                        if(stop==5 && run.story_passenger!=2)objective="PICK UP MERCEDES";
                         int z=run.on_foot?foot_height:chassis_height-40;
                         if(abs(px-goal->x)<12*UNIT && abs(py-goal->y)<12*UNIT && abs(z-goal->z)<6*UNIT &&
-                           (stop!=5 || (!run.on_foot && abs(run.speed)<12))){
+                           (stop!=5 || (run.story_passenger==2 && !run.on_foot && abs(run.speed)<12))){
+                            if(stop==1 || stop==2 || stop==4)movie_queue|=1u<<(stop==1?3:stop==2?4:5);
+                            if(stop==3)run.story_suit=1;
                             run.story_step++;
-                            if(stop==5)run.money+=PARTY_REWARD;
+                            if(stop==4){
+                                run.story_passenger=1;run.passenger_x=goal->x+2*UNIT;
+                                run.passenger_y=goal->y;run.passenger_z=goal->z;
+                            }
+                            if(stop==5){
+                                passenger_exit(3);passenger_depart=run.frames;run.money+=PARTY_REWARD;
+                            }
                         }
                     }
                 }else objective="THE PARTY PASSED";

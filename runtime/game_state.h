@@ -11,4 +11,5 @@ struct State {
     unsigned near_building_slots,far_building_slots;
     int sand_ruts,sand_dust,grass_tracks;
     int story_step,title_active,title_row,card_result,save_generation;
+    int story_movie,story_movie_frame,story_suit,story_passenger,passenger_x,passenger_y,passenger_z;
 };

@@ -127,7 +127,9 @@ actors = (out/"street_actors.h").read_text()
 for name, first, size in [('taxi',240,32),('sentinel',244,32),('bfybe',248,64),
                           ('bmybe',249,64),('taxi_near',80,16),('sentinel_near',96,16)]:
     bind(tile(skin(actors,name+'_skin')), first, size, (64//size)**2)
-bind(tile(skin((out/"player.h").read_text(),"player_skin")),255)
+player_tile=tile(skin((out/"player.h").read_text(),"player_skin"))
+assert player_tile[0]>>7==2, "Wardrobe swap expects the retail 16-bit Tommy texture"
+bind(player_tile,255)
 hud_icons=[hud_tile(raw) for raw in chunks((out/"hud-icons.raw").read_bytes(),8192)]
 hud_font=tile((out/"hud-glyphs.raw").read_bytes())
 radio_icons=[tile(raw) for raw in chunks((out/"radio-icons.raw").read_bytes(),8192)]
@@ -185,6 +187,7 @@ for atlas in chunks((out/"skyline.raw").read_bytes(),256+2048):
     upload(x,y,16,64,atlas[256:])
     skyline_tiles.append((x//64 | (y//256)<<4,cluts[0],(x%64)*4,y%256))
     skyline_palettes.append(cluts)
+
 blob = bytearray()
 records, batches = [], []
 batch_start = first = 0
@@ -207,6 +210,8 @@ with (out/"pixels.h").open("w") as h:
         for value in values:
             print('{'+','.join(map(str,value))+'},',file=h)
         print('};',file=h)
+    page,_,u,v=player_tile
+    print("static const RECT suit_destination={%d,%d,64,64};"%((page&15)*64+u,((page>>4)&1)*256+v),file=h)
     print('#define PIXEL_VRAM_BYTES',sum(len(d) for _,d in uploads),file=h)
     print('#define PIXEL_FILE_BYTES',len(blob),file=h)
     table('struct RigidStyle rigid_styles[256]',[styles.get(i,(0,0,0)) for i in range(256)])

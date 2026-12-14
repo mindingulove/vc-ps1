@@ -22,9 +22,13 @@ Open **`build/disc/ocean.cue`** in a PS1 emulator, keeping `ocean.bin` alongside
 
 The title screen opens before city assets load. Use Up/Down and Cross (arrow keys and Enter on Mac).
 
-- **New Game** starts near Ken’s office. Follow the pink marker to play the Ocean View Hotel and The Party routes. Stop the car outside Pole Position for the $100 reward. These routes use coordinates and the reward from the local PC mission script. This version skips cutscenes, outfit changes, and passenger AI.
+- **New Game** plays the opening cinematics. Press Cross or Start to skip the current scene. Follow the pink marker through Ocean View Hotel and The Party. At Rafael’s, Tommy changes into his suit. At the marina, stop near Mercedes in a car with a passenger seat. Take her to Pole Position and stop to earn $100.
 - **Free Roam** starts on Ocean Drive with the original checkpoint loop.
-- **Load Game** restores the last manual save from memory card slot 1. Open the map and press Circle (Backspace on Mac) to save your position, travel mode, vehicle model, health, money, weapons, clock, and story objective. The Mac frontend stores its card in `~/Library/Application Support/Vice City PS1/slot1.mcd`.
+- **Load Game** restores the last manual save from memory card slot 1. Open the map and press Circle (Backspace on Mac) to save your position, travel mode, vehicle model, health, money, weapons, clock, story objective, outfit, and passenger state. The Mac frontend stores its card in `~/Library/Application Support/Vice City PS1/slot1.mcd`.
+
+Six cutscenes use the PC camera tracks, animated models, and dialogue. The converter renders 128×80 frames at eight frames per second and encodes mono audio for the PS1 sound chip. The Party uses automatic boarding and drop-off. The playable story currently ends at Pole Position.
+
+![Opening cutscene running in the PS1 emulator](docs/screenshots/opening-story.png)
 
 ## Gameplay
 
@@ -121,6 +125,7 @@ uv run --script runtime/import_fx.py "$GAME_DIR" build/disc
 python3 runtime/import_actors.py "$GAME_DIR" build/disc
 /Applications/Blender.app/Contents/MacOS/Blender -b --factory-startup --python-exit-code 1 -P runtime/export_street_actors.py -- "$GAME_DIR"
 /Applications/Blender.app/Contents/MacOS/Blender -b --factory-startup --python-exit-code 1 -P runtime/export_player.py -- "$GAME_DIR"
+OPENBLAS_NUM_THREADS=1 uv run --script runtime/story_assets.py "$GAME_DIR"
 sh runtime/build.sh
 sh runtime/verify.sh
 python3 runtime/check_imports.py

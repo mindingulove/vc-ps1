@@ -152,7 +152,9 @@ static void road_view(int hud){
     }
     if(run.story_step>0 && run.story_step<=(int)COUNT(mission_stops)){
         const struct MissionStop *goal=mission_stops+run.story_step-1;
-        int dx=left+(map_coord(goal->x,0)*span>>17),dy=top+(map_coord(goal->y,1)*span>>17);
+        int pickup=run.story_step==6 && run.story_passenger==1;
+        int dx=left+(map_coord(pickup?run.passenger_x:goal->x,0)*span>>17);
+        int dy=top+(map_coord(pickup?run.passenger_y:goal->y,1)*span>>17);
         if(hud){
             int a=dx-mx,b=dy-my;
             dx=(a*cosine+b*sine)>>12;dy=(b*cosine-a*sine)>>12;

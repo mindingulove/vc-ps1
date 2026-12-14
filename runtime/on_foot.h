@@ -97,6 +97,14 @@ static void pull_pedestrian(void){
     report_crime(40);
 }
 
+static void passenger_exit(int state){
+    int offset=vehicle_half(run.vehicle_model,0)+32;
+    run.passenger_x=run.x+(icos(run.heading)*offset>>12);
+    run.passenger_y=run.y-(isin(run.heading)*offset>>12);
+    run.passenger_z=chassis_height-40;
+    run.story_passenger=state;
+}
+
 static void enter_nearest_car(void){
     int best=-1,nearest=UNIT*UNIT+1;
     for(int i=-1;i<2;i++){
@@ -206,6 +214,7 @@ static void player_input(int buttons,int edge){
                 int x=run.x+side*(icos(run.heading)*110>>12);
                 int y=run.y-side*(isin(run.heading)*110>>12);
                 if(!walkable(x,y) || pedestrian_at(x,y,chassis_height-40))continue;
+                if(run.story_passenger==2)passenger_exit(1);
                 run.on_foot=1;run.player_x=x;run.player_y=y;
                 run.player_heading=run.heading;run.speed=0;stride=0;idle_clock=0;
                 foot_height=chassis_height-40;reset_foot_motion();
