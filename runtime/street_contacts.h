@@ -31,6 +31,7 @@ static void find_posts(int x,int y){
 struct PedBody {int active,x,y,z,offset_x,offset_y,down_until,angle,damage;};
 static struct PedBody ped_bodies[2];
 static int flee_steps[2];
+static struct HoodRide {int start,side,owner;} hood_rides[2];
 static struct PedBody *pedestrian_at(int x,int y,int height){
     for(int i=0;i<2;i++){
         const struct PedBody *p=ped_bodies+i;
@@ -66,7 +67,7 @@ static void movable_contacts(int x,int y,int h){
         int side=(dx*c-dy*s)>>12,along=(dx*s+dy*c)>>12;
         if(p->down_until){
             // A tyre crossing a fallen actor is a separate run-over impact.
-            if(abs(run.speed)>=18 && abs(abs(side)-53)<22 && abs(abs(along)-90)<27)p->damage=100;
+            if(!hood_rides[i].start && abs(run.speed)>=18 && abs(abs(side)-53)<22 && abs(abs(along)-90)<27)p->damage=100;
             continue;
         }
         int width=vehicle_half(run.vehicle_model,0),length=vehicle_half(run.vehicle_model,1);
@@ -76,6 +77,7 @@ static void movable_contacts(int x,int y,int h){
             p->damage=bound(p->damage+(abs(run.speed)>36?100:30),0,100);
             report_crime(p->damage==100?90:40);
             p->down_until=run.frames+50;
+            if(run.speed>=24)hood_rides[i]=(struct HoodRide){run.frames,side,run.vehicle_model};
             p->angle=(h+(run.speed<0?2048:0))&4095;
             run.solid_kind=13;run.solid_hits++;run.speed-=run.speed/12;
             continue;

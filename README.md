@@ -43,7 +43,7 @@ Open **`build/disc/ocean.cue`** in a PS1 emulator, keeping `ocean.bin` alongside
 | Jump on foot | Square | Space |
 | Map | Start | M or Escape |
 
-Walking past a pedestrian nudges them aside. Sprinting into one plays a knockdown animation. Both contacts leave the wanted level unchanged. To use custom fall and ejection animations, append `--ragdoll "/path/to/mod-folder"` to the build command. The exporter accepts the Inventor LS PAK or a classic ped.ifp.
+Walking past a pedestrian nudges them aside. Sprinting into one plays a knockdown animation. Both contacts leave the wanted level unchanged. A faster front-bumper hit lifts a pedestrian onto the hood. The fall animation continues as the body moves with the car and slides off the fender. To use custom fall and ejection animations, append `--ragdoll "/path/to/mod-folder"` to the build command. The exporter accepts the Inventor LS PAK or a classic ped.ifp.
 
 The radio cycles through nine Vice City stations and off. The station name and a temporary 24-pixel logo appear in the top center of the HUD. All nine broadcasts stream from disc as 18.9 kHz mono ADPCM. During packaging, the XA sound units are rearranged into SPU blocks with their original sample codes. A 64 KiB loop in SPU RAM plays through map reads. The runtime refills it asynchronously, eight sectors at a time, through a 16 KiB main-RAM buffer. The engine, horn and tyre effects have separate SPU voices.
 

@@ -93,6 +93,29 @@ static int submitted_car(int slot,int before){
     return 0;
 }
 #include "ped_falls.h"
+// Keep the fall in chassis space until the body clears the fender.
+static void ride_hood(int index,struct PedBody *p){
+    struct HoodRide *ride=hood_rides+index;
+    int age=run.frames-ride->start,side=ride->side;
+    int s=isin(run.heading),c=icos(run.heading);
+    int width=vehicle_half(run.vehicle_model,0),length=vehicle_half(run.vehicle_model,1);
+    int along=length-bound(age,0,8)*length/16;
+    if(age>8)side+=(side<0?-1:1)*(age-8)*8;
+    int x=run.x+((s*along+c*side)>>12),y=run.y+((c*along-s*side)>>12);
+    if(ride->owner!=run.vehicle_model || abs(x-p->x)+abs(y-p->y)>5*UNIT){
+        ride->start=0;
+    }else{
+        p->x=x;p->y=y;p->angle=run.heading;
+        if(abs(side)<=width+28){
+            int lift=bound(age*12,0,60)-bound((abs(side)-width)*2,0,56);
+            p->z=chassis_height-40+lift+((roll_q12*side+pitch_q12*along)>>12);
+            return;
+        }
+        ride->start=0;
+    }
+    struct GroundSample floor=foot_floor(p->x,p->y,p->z);
+    if(floor.kind && floor.kind!=3)p->z=floor.height;
+}
 static void apply_fall(struct Mesh *mesh,int male,int thrown,int phase){
     phase=(phase*3+3)/4;
     int frame=(phase-1)>>8,weight=phase-frame*256;
@@ -253,13 +276,19 @@ static void street_people(void){
                 }else p->angle=(p->angle+512)&4095;
                 x=p->x;y=p->y;z=p->z;pose=(run.frames>>1)&3;angle=p->angle;
             }else if(p->damage>=100 && (abs(px-p->x)>110*64 || abs(py-p->y)>110*64)){
+                if(!driver)hood_rides[index].start=0;
                 *p=(struct PedBody){0};walkers[i].active=0;continue;
             }
+            if(!driver && hood_rides[index].start)ride_hood(index,p);
             if(p->down_until && (!driver || run.frames<p->down_until)){
                 int remaining=p->down_until-run.frames;
                 if(p->damage>=100 && remaining<9)remaining=9;
-                if(remaining<=8 && abs(run.x-p->x)<190 && abs(run.y-p->y)<190){
-                    remaining=9;p->down_until=run.frames+9;
+                if(remaining<=8 && abs(run.x-p->x)<512 && abs(run.y-p->y)<512){
+                    int dx=p->x-run.x,dy=p->y-run.y,s=isin(run.heading),c=icos(run.heading);
+                    if(abs((dx*c-dy*s)>>12)<vehicle_half(run.vehicle_model,0)+16 &&
+                       abs((dx*s+dy*c)>>12)<vehicle_half(run.vehicle_model,1)+16){
+                        remaining=9;p->down_until=run.frames+9;
+                    }
                 }
                 if(remaining>0){
                     thrown=driver || thrown_until[index]==p->down_until;

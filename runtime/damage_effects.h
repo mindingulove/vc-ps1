@@ -77,7 +77,7 @@ static void draw_pools(void){
     static int marked[2];
     for(int i=0;i<2;i++){
         const struct PedBody *p=ped_bodies+i;
-        if(p->active && p->damage>=100){
+        if(p->active && p->damage>=100 && !hood_rides[i].start){
             if(!marked[i])blood_pool(p->x,p->y,p->z);
             marked[i]=1;
         }else marked[i]=0;

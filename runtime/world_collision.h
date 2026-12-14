@@ -361,7 +361,8 @@ static int car_contact(int x, int y, int heading, int dx, int dy, int previous_h
   int ex = (abs(c) * w + abs(s) * l) >> 12,
       ey = (abs(s) * w + abs(c) * l) >> 12;
   int z = chassis_height;
-  static int projected[COUNT(hull)][3];
+  // Rotated hull offsets fit in 16 bits. World coordinates need 32 bits.
+  static short projected[COUNT(hull)][3];
   unsigned prepared = 0;
   for (int j = 0; j < bin->count; j++) {
     const struct SolidFace *f = &solids[bin_ids[bin->first + j]];
@@ -370,14 +371,15 @@ static int car_contact(int x, int y, int heading, int dx, int dy, int previous_h
       continue;
     for (unsigned i = 0; i < COUNT(hull); i++) {
       struct HullProbe probe=vehicle_probe(i);const struct HullProbe *h=&probe;
-      int *p = projected[i];
+      short *offset = projected[i];
       if (i >= prepared) {
-        p[0] = x + ((h->x * c + h->y * s) >> 12);
-        p[1] = y + ((h->y * c - h->x * s) >> 12);
-        p[2] = z + h->z + ((roll_q12 * h->x + pitch_q12 * h->y) >> 12);
+        offset[0] = (h->x * c + h->y * s) >> 12;
+        offset[1] = (h->y * c - h->x * s) >> 12;
+        offset[2] = h->z + ((roll_q12 * h->x + pitch_q12 * h->y) >> 12);
         prepared++;
       }
       int n[3];
+      int p[3]={x+offset[0],y+offset[1],z+offset[2]};
       if (!sphere_face(f, p, h->r, n))
         continue;
       hit->kind = f->kind;

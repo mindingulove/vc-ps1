@@ -1466,8 +1466,9 @@ int main(int argc,char **argv){
             if(t>=205){printf("Pedestrian clearance after parking across path: %d checks, cars %x\n",checks,seen);return !(checks>100 && seen==7);}
             continue;
         }
-        if(variant && (!strcmp(variant,"ped-light") || !strcmp(variant,"ped-heavy")) && state.stream==3){
-            static int start,impact_frame;
+        if(variant && (!strcmp(variant,"ped-light") || !strcmp(variant,"ped-heavy") || !strcmp(variant,"ped-hood")) && state.stream==3){
+            static int start,impact_frame,ground,start_y,raised,carried,landed;
+            int hood=!strcmp(variant,"ped-hood");
             if(!start)start=state.frames;
             int t=state.frames-start,heavy=!strcmp(variant,"ped-heavy");
             int ped[9];
@@ -1476,18 +1477,27 @@ int main(int argc,char **argv){
             if(!t){int pose[]={70*64,196*64,0,0};memcpy(ram+address,pose,sizeof(pose));}
             if(t==65){
                 if(!ped[0])return 1;
-                int pose[]={ped[1],ped[2]-168,0,heavy?52:20};
+                int pose[]={ped[1],ped[2]-168,0,heavy?52:hood?32:20};
+                ground=ped[3];start_y=ped[2];
                 memcpy(ram+address,pose,sizeof(pose));
             }
             if(t>65 && !impact_frame && ped[6]){
                 impact_frame=t;
                 printf("Vehicle hit: damage %d, fall timer %d\n",ped[8],ped[6]);
                 // Move the car clear to distinguish recovery from a second wheel hit.
-                int pose[]={ped[1],ped[2]-9*64,0,0};memcpy(ram+address,pose,sizeof(pose));
+                int pose[]={ped[1],ped[2]-9*64,0,0};if(!hood)memcpy(ram+address,pose,sizeof(pose));
+            }
+            if(hood && impact_frame){
+                if(ped[3]>ground+32){
+                    raised=1;
+                    if(ped[2]>start_y+64 && abs(ped[2]-state.y)<180)carried=1;
+                }
+                if(raised && abs(ped[3]-ground)<12 && abs(ped[1]-state.x)>60)landed=1;
             }
             if(heavy && impact_frame && t==impact_frame+35){snapshot="build/disc/pedestrian-pool.ppm";want_capture=1;}
             if(impact_frame && t==impact_frame+64){
                 printf("After 64 frames: active %d, damage %d, %s\n",ped[0],ped[8],ped[6]?"down":"standing");
+                if(hood){printf("Hood rise %d, carry %d, landing %d\n",raised,carried,landed);if(!raised || !carried || !landed)return 1;}
                 return !(ped[0] && (heavy?(ped[8]==100 && ped[6] && state.blood_pools):(ped[8]>0 && ped[8]<100 && !ped[6])));
             }
             if(t>185)return 1;
