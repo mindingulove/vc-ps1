@@ -128,6 +128,7 @@ int main(int argc,char **argv){
     int contact_frame=0,contact_x=0,contact_y=0,max_advance=0;
     int min_boom=480, last_boom=480, shortened=0, cleared=0;
     int story_test=variant && !strcmp(variant,"mission-card");
+    int brawl=variant && !strcmp(variant,"campaign-brawl");
     unsigned scenes_seen=0;
     int booted=0,menu_ticks=0,empty_checked=0;
     for(frame=0;frame<9000;frame++){
@@ -143,7 +144,7 @@ int main(int argc,char **argv){
             continue;
         }
         measure_story=story_test && state.story_movie==1 && state.story_movie_frame>160;
-        if(story_test && state.story_movie){
+        if((story_test || brawl) && state.story_movie){
             if(state.story_movie==1){
                 pressed=0;
                 if(state.story_movie_frame==240){snapshot="build/disc/opening-story.ppm";want_capture=1;}
@@ -198,6 +199,32 @@ int main(int argc,char **argv){
             continue;
         }
         last_gameframe=state.frames;
+        if(brawl){
+            static int previous,waiting;
+            struct State *live=(struct State *)(ram+address);
+            int *chassis=(int *)(ram+(strtoul(getenv("VC_CHASSIS"),NULL,16)&0x1fffff));
+            int *floor=(int *)(ram+(strtoul(getenv("VC_FOOT_HEIGHT"),NULL,16)&0x1fffff));
+            const int marks[][3]={{-6250,28710,7},{17558,76652,45},{13852,44774,-6},
+                {13852,44774,-6},{13852,44774,-6},{13737,39680,58},{-17303,-13280,45},{412,-84,83}};
+            pressed=0;
+            if(state.frames<6)continue;
+            if(!state.story_step){live->story_step=7;continue;}
+            if(previous!=state.story_step){previous=state.story_step;waiting=0;}
+            if(++waiting>110){printf("Brawl stalled at step %d, car %d, target %d, foot %d\n",previous,state.vehicle_model,state.lance_car,state.on_foot);return 1;}
+            if(previous==15){printf("Back Alley Brawl payout %d, cutscene mask %x\n",state.money,scenes_seen);return !(state.money==200 && scenes_seen==0x1c0);}
+            if(previous<7 || previous>14)return 1;
+            const int *mark=marks[previous-7];
+            if(previous>=8 && previous<=12 && (previous!=12 || state.on_foot)){
+                live->on_foot=1;live->player_x=mark[0]+(previous==12?66:0);live->player_y=mark[1];*floor=mark[2];
+            }else {live->x=mark[0];live->y=mark[1];*chassis=mark[2]+40;}
+            if(previous==10){
+                int *chef=(int *)(ram+(strtoul(getenv("VC_PED_BODY"),NULL,16)&0x1fffff))+9;
+                if(waiting==5){snapshot="build/disc/brawl-alley.ppm";want_capture=1;}
+                if(waiting>8 && chef[0])chef[8]=100;
+            }
+            if(previous==12 && waiting%8==6 && state.on_foot)pressed=1u<<RETRO_DEVICE_ID_JOYPAD_X;
+            continue;
+        }
         if(variant && !strcmp(variant,"wheel-scrape")){
             static int visible;
             unsigned missing=1;

@@ -15,6 +15,7 @@ animations=json.loads((out/"animations.json").read_text())
 actors=json.loads((out/"actors.json").read_text())
 check_components(animations["packages"],out/"ANIMS.BIN")
 check_components(actors["files"].values(),out/"ACTORS.BIN")
+check_components(json.loads((out/"campaign.json").read_text()),out/"campaign.scm")
 with (out/"ocean.bin").open("rb") as disc:
     def sector(lba):
         disc.seek(lba*2352+24);return disc.read(2048)

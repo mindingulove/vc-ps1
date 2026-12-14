@@ -5,6 +5,7 @@ sdk=.deps/sdk/PSn00bSDK-0.24-Linux
 out=build/disc
 llvm=${LLVM_BIN:-/opt/homebrew/opt/llvm/bin}
 mkdir -p "$out/libs"
+python3 runtime/campaign.py
 python3 runtime/import_mission_routes.py
 python3 runtime/pack_radio.py
 python3 runtime/vehicle_catalog.py

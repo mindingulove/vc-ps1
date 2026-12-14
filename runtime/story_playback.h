@@ -3,7 +3,7 @@
 static CdlFILE movie_file;
 static unsigned movie_queue;
 static int suit_loaded;
-enum { MOVIE_FRAME_BYTES=8192, MOVIE_CHUNK=4*MOVIE_FRAME_BYTES, MOVIE_AUDIO=1344 };
+enum { MOVIE_FRAME_BYTES=8192, MOVIE_CHUNK=4*MOVIE_FRAME_BYTES, MOVIE_AUDIO_OFFSET=256+128*80*5/8, MOVIE_AUDIO=1344 };
 _Static_assert(sizeof(command_arena)>=2*MOVIE_CHUNK+256*160*2,"Movie workspace");
 
 static int movie_chunk(int sector,int slot){
@@ -14,7 +14,7 @@ static int movie_chunk(int sector,int slot){
        diag_sync(0,0)!=0)return 0;
     unsigned char *staging=(unsigned char*)command_arena.cd_words+2*MOVIE_CHUNK;
     for(int i=0;i<4;i++){
-        unsigned char *audio=chunk+i*MOVIE_FRAME_BYTES+5152;
+        unsigned char *audio=chunk+i*MOVIE_FRAME_BYTES+MOVIE_AUDIO_OFFSET;
         if(!slot && !i)audio[1]=4;
         if(slot && i==3)audio[MOVIE_AUDIO-15]=3;
         memcpy(staging+i*MOVIE_AUDIO,audio,MOVIE_AUDIO);
@@ -57,10 +57,15 @@ static void play_story_movies(int *front){
             unsigned char *src=(unsigned char*)&command_arena+(i%8)*MOVIE_FRAME_BYTES;
             uint16_t *palette=(uint16_t*)src;
             uint32_t *dst=command_arena.cd_words+2*MOVIE_CHUNK/4;
-            for(int y=0;y<80;y++)for(int x=0;x<128;x++){
-                int packed=src[32+y*64+x/2];
-                unsigned pixel=palette[(packed>>((x&1)*4))&15];
-                dst[256*y+x]=dst[256*y+128+x]=pixel|(pixel<<16);
+            for(int y=0;y<80;y++){
+                const unsigned char *row=src+256+y*80;
+                const uint16_t *colors=palette+32*(y/20);
+                for(int x=0;x<128;x++){
+                    int bit=x*5,byte=bit>>3;
+                    unsigned pair=row[byte]|((unsigned)row[byte+1]<<8);
+                    unsigned pixel=colors[(pair>>(bit&7))&31];
+                    dst[256*y+x]=dst[256*y+128+x]=pixel|(pixel<<16);
+                }
             }
             int back=*front^1;
             RECT window={32,display[back].disp.y+40,256,160};

@@ -13,7 +13,8 @@ static void draw_occupant(int owner,const MATRIX *car,int z_offset,int mercedes)
                     seat.m[i][2]*(driver_seats[id].z+z_offset))>>12;
     configure_view(&seat);
     struct Mesh mesh={driver_points,owner==run.vehicle_model?driver_faces:npc_driver_faces,COUNT(driver_points),COUNT(driver_faces)};
-    if(mercedes)mesh=(struct Mesh){mercedes_seated_points,mercedes_seated_faces,COUNT(mercedes_seated_points),COUNT(mercedes_seated_faces)};
+    if(mercedes==2)mesh.faces=npc_driver_faces;
+    if(mercedes==1)mesh=(struct Mesh){mercedes_seated_points,mercedes_seated_faces,COUNT(mercedes_seated_points),COUNT(mercedes_seated_faces)};
     project_batch(mesh.points,screen,mesh.points_n);
     if(projected_depth_safe(screen,mesh.points_n,NEAR_PLANE))
         draw_rigid_faces(&mesh,0,mesh.faces_n,0,0,0);
@@ -28,14 +29,15 @@ static void draw_seated_driver(int owner,const MATRIX *car,int z_offset){
 }
 static void draw_player_occupants(int owner,const MATRIX *car,int z_offset){
     if(!run.on_foot)draw_seated_driver(owner,car,z_offset);
-    if(run.story_passenger==2)draw_occupant(owner,car,z_offset,1);
+    if(run.story_passenger==2)draw_occupant(owner,car,z_offset,run.story_step>=12?2:1);
 }
 static void story_companion(void){
     int state=run.story_passenger;
     if(state!=1 && state!=3)return;
     int x=run.passenger_x,y=run.passenger_y;
     if(state==1 && !run.on_foot && abs(x-run.x)<8*UNIT && abs(y-run.y)<8*UNIT &&
-       abs(chassis_height-40-run.passenger_z)<4*UNIT && abs(run.speed)<12 && driver_seats[handling_id(run.vehicle_model)].valid){
+       abs(chassis_height-40-run.passenger_z)<4*UNIT && abs(run.speed)<12 && driver_seats[handling_id(run.vehicle_model)].valid &&
+       (run.story_step<12 || run.vehicle_model==run.lance_car)){
         run.story_passenger=2;return;
     }
     if(state==3){
@@ -51,6 +53,10 @@ static void story_companion(void){
     if(m.t[2]<-UNIT)return;
     configure_view(&m);
     struct Mesh person={mercedes_standing_points,mercedes_standing_faces,COUNT(mercedes_standing_points),COUNT(mercedes_standing_faces)};
+    if(run.story_step>=12){
+        const struct StreetModel *male=street_models+3;
+        person=(struct Mesh){male->points,male->faces,male->np,male->nf};
+    }
     render_mesh(&person,0);configure_view(&world_view);
 }
 static const struct Wheel *rear_track_wheel(int side){
@@ -220,6 +226,7 @@ static void street_people(void){
     for(int k=0;k<2;k++)traffic_hulls[k].active=0;
     static int last_routes;
     if(routes!=last_routes){
+        if(run.story_step==12)run.lance_car=-1;
         for(int k=0;k<2;k++){impacted_cars[k]=(struct TrafficImpact){0};if(!ped_bodies[k].down_until){ped_bodies[k]=(struct PedBody){0};flee_steps[k]=0;}}
         for(int k=0;k<4;k++)walkers[k].active=0;
         was_active[0]=was_active[1]=0;
@@ -227,6 +234,14 @@ static void street_people(void){
         last_routes=routes;
     }
     road_volume[0]=road_volume[1]=0;
+    if(run.story_step==12 && run.lance_car<0){
+        const struct MissionStop *car=mission_stops+11;
+        if(abs(px-car->x)<75*UNIT && abs(py-car->y)<75*UNIT){
+            int owner=traffic_models[0];
+            impacted_cars[0]=(struct TrafficImpact){.active=1,.empty=1,.x=car->x,.y=car->y,.z=car->z};
+            ambient_request[owner]=10;run.lance_car=owner;
+        }
+    }
     if(routes)update_routes(px,py);
 
     static int last_x[2],last_y[2],wheel_angle[2],local_tick[2];
@@ -256,7 +271,10 @@ static void street_people(void){
         }
         int z,reversing=0;
         if(driver)z=pulled_drivers[index].z;
-        else if(routes){
+        else if(i==3 && run.story_step==10){
+            const struct MissionStop *alley=mission_stops+9;
+            x=alley->x;y=alley->y;z=alley->z;pose=0;
+        }else if(routes){
             const struct RouteActor *a=walkers+i;if(!a->active && !(i<2 && impacted_cars[i].active) && !(i>=2 && ped_bodies[index].down_until))continue;
             x=a->x;y=a->y;z=a->z;angle=a->angle;pose=i<2?0:((clock>>3)&3);
         }else z=surface_at(x,y).height;

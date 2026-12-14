@@ -33,6 +33,9 @@ SCENES = [
     ("int_b",(231.411,-1277.707,19.069),1),
     ("law_1a",(141.441,-1366.722,12.163),6),
     ("law_1b",None,0),
+    ("law_2a",(141.441,-1366.722,12.163),6),
+    ("law_2b",(476.972,-65.503,8.943),17),
+    ("law_2c",(440.16,-567.62,10.03),0),
 ]
 
 
@@ -291,11 +294,17 @@ def scene(name,center,interior,bank):
         # Cutscene objects are placed one metre above the camera track origin.
         actor_args=(image,depth,args[2]-np.array([0,0,1],np.float32),args[3],args[4])
         for geo,pose in actors:geo.draw(pose(k),actor_args)
-        frame=Image.fromarray(image).quantize(16,dither=Image.Dither.NONE)
-        pal=np.array(frame.getpalette()[:48],np.uint16).reshape(-1,3)>>3
-        packed=(pal[:,0]|pal[:,1]<<5|pal[:,2]<<10).astype("<u2").tobytes().ljust(32,b"\0")
-        indices=np.asarray(frame).reshape(-1)
-        bank.write(packed+(indices[::2]|indices[1::2]<<4).tobytes()+audio[k].tobytes())
+        # Four local palettes keep skin tones and background detail within four CD sectors.
+        palettes=bytearray()
+        pixels=bytearray()
+        for band in np.vsplit(image,4):
+            frame=Image.fromarray(band).quantize(32,dither=Image.Dither.NONE)
+            pal=np.array(frame.getpalette()[:96],np.uint16).reshape(-1,3)>>3
+            palettes.extend((pal[:,0]|pal[:,1]<<5|pal[:,2]<<10).astype("<u2").tobytes().ljust(64,b"\0"))
+            indices=np.asarray(frame).reshape(-1,8).astype(np.uint64)
+            words=np.bitwise_or.reduce(indices<<(np.arange(8,dtype=np.uint64)*5),axis=1)
+            pixels.extend(words.astype("<u8").view(np.uint8).reshape(-1,8)[:,:5].tobytes())
+        bank.write(palettes+pixels+audio[k].tobytes())
         bank.write(bytes(-bank.tell()%2048))
     print(name,frames,"frames",flush=True)
     return start,frames

@@ -96,7 +96,7 @@ static union {
 } projection_work;
 #define screen projection_work.vertices
 // Reserve a CD staging tail so the largest reads still leave room for foreground primitives.
-static union {struct Packet draw_packets[3984];uint32_t cd_words[3984*sizeof(struct Packet)/4];} command_arena;
+static union {struct Packet draw_packets[3840];uint32_t cd_words[3840*sizeof(struct Packet)/4];} command_arena;
 #define packets command_arena.draw_packets
 static int body_cache_frame=-2,body_cache_end;
 // Preserve close depth ordering and separate the final background layers.
@@ -1740,6 +1740,7 @@ static void boot_error(const char *label) {
 }
 
 #include "story_playback.h"
+#include "campaign_play.h"
 
 static void init(void) {
     init_world_styles();
@@ -2042,30 +2043,7 @@ int main(void) {
             const char *objective=run.death_until?"WASTED":VSync(-1)<busted_until?"BUSTED":!in_route?"FREE DRIVE":run.stage==0?"NORTH CHECKPOINT":
                                   run.stage==1?"RETURN TO START":"ROUTE COMPLETE";
             if(run.story_step && !clip_open){
-                int stop=run.story_step-1;
-                if(stop<(int)COUNT(mission_stops)){
-                    const struct MissionStop *goal=mission_stops+stop;
-                    if(run.death_until || VSync(-1)<busted_until){
-                        run.story_step=stop<2?1:3;run.story_passenger=0;
-                    }else{
-                        objective=goal->text;
-                        if(stop==5 && run.story_passenger!=2)objective="PICK UP MERCEDES";
-                        int z=run.on_foot?foot_height:chassis_height-40;
-                        if(abs(px-goal->x)<12*UNIT && abs(py-goal->y)<12*UNIT && abs(z-goal->z)<6*UNIT &&
-                           (stop!=5 || (run.story_passenger==2 && !run.on_foot && abs(run.speed)<12))){
-                            if(stop==1 || stop==2 || stop==4)movie_queue|=1u<<(stop==1?3:stop==2?4:5);
-                            if(stop==3)run.story_suit=1;
-                            run.story_step++;
-                            if(stop==4){
-                                run.story_passenger=1;run.passenger_x=goal->x+2*UNIT;
-                                run.passenger_y=goal->y;run.passenger_z=goal->z;
-                            }
-                            if(stop==5){
-                                passenger_exit(3);passenger_depart=run.frames;run.money+=PARTY_REWARD;
-                            }
-                        }
-                    }
-                }else objective="THE PARTY PASSED";
+                objective=update_story(px,py);
             }
             char indicator[]="GEAR 1";
             indicator[5]=run.gear?'0'+run.gear:'R';

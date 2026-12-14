@@ -126,6 +126,7 @@ static void update_routes(int px,int py){
     int now=VSync(-1),dt=bound(now-last,1,5);last=now;
     for(int i=0;i<4;i++){
         struct RouteActor *a=walkers+i;
+        if(i==0 && run.story_step==12 && impacted_cars[i].active && traffic_models[i]==run.lance_car)continue;
         if(i<2 && impacted_cars[i].active){
             if(abs(impacted_cars[i].x-px)<110*64 && abs(impacted_cars[i].y-py)<110*64)continue;
             impacted_cars[i]=(struct TrafficImpact){0};a->active=0;

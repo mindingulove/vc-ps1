@@ -4,6 +4,7 @@ import re
 import struct
 
 from retail_path import retail_dir
+from campaign import decode, mission_blocks, operand_spec
 
 
 def script_thread(data, name):
@@ -36,6 +37,25 @@ def export():
         (marina, "GO TO THE YACHT"),
         (club, "DRIVE TO POLE POSITION"),
     ]
+    # Resolve original SCM commands by opcode and operand shape, independent of instruction offsets.
+    _, code = next(block for block in mission_blocks(data) if b"\xa4\x03LAWYER2\0" in block[1])
+    instructions = list(decode(code, operand_spec()))
+    def coordinate(op, prefix):
+        for _, command, args in instructions:
+            if command & 0x7fff == op and args[:len(prefix)] == prefix:
+                xyz = args[len(prefix):len(prefix)+3]
+                if len(xyz)==3 and all(v[0]==6 for v in xyz):
+                    return tuple(v[1] for v in xyz)
+        raise ValueError(f"Missing LAWYER2 location for {op:04X}")
+    malibu = coordinate(0xf6, [(2,8)])
+    alley = coordinate(0x9a, [(4,5),(4,112)])
+    lance_car = coordinate(0xa5, [(5,141)])
+    gunshop = coordinate(0xf8, [(2,8)])
+    brawl_reward, = [args[1][1] for _,op,args in instructions if op==0x109]
+    rows += [(office,"BACK ALLEY BRAWL - VISIT KEN"),(malibu,"MEET KENT AT THE MALIBU"),
+             (alley,"FIND THE CHEF IN THE ALLEY"),(alley,"DEFEAT THE CHEF"),
+             (alley,"PICK UP THE PHONE"),(lance_car,"GET IN LANCES CAR"),
+             (gunshop,"DRIVE LANCE TO AMMU-NATION"),(hotel,"RETURN TO OCEAN VIEW")]
     origin = (216.6577148, -1275.393677, 9.697433472)
     with (root / "build/disc/mission_routes.h").open("w") as out:
         x,y,z = (round((v-o)*64) for v,o in zip(start,origin))
@@ -44,7 +64,7 @@ def export():
         for position, text in rows:
             x, y, z = (round((v-o)*64) for v, o in zip(position, origin))
             print(f'    {{{x},{y},{z},"{text}"}},', file=out)
-        print(f"}};\nenum {{ PARTY_REWARD={reward[0]} }};", file=out)
+        print(f"}};\nenum {{ PARTY_REWARD={reward[0]}, BRAWL_REWARD={brawl_reward} }};", file=out)
 
 
 if __name__ == "__main__":

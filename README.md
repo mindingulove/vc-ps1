@@ -26,7 +26,9 @@ The title screen opens before city assets load. Use Up/Down and Cross (arrow key
 - **Free Roam** starts on Ocean Drive with the original checkpoint loop.
 - **Load Game** restores the last manual save from memory card slot 1. Open the map and press Circle (Backspace on Mac) to save your position, travel mode, vehicle model, health, money, weapons, clock, story objective, outfit, and passenger state. The Mac frontend stores its card in `~/Library/Application Support/Vice City PS1/slot1.mcd`.
 
-Six cutscenes use the PC camera tracks, animated models, and dialogue. The converter renders 128×80 frames at eight frames per second and encodes mono audio for the PS1 sound chip. The Party uses automatic boarding and drop-off. The playable story currently ends at Pole Position.
+Nine cutscenes use the PC camera tracks, animated models, and dialogue. The converter renders 128×80 frames at eight frames per second, uses a separate 32-color palette for each 20-line band, and encodes mono audio for the PS1 sound chip. The Party uses automatic boarding and drop-off. After The Party, return to Ken’s office to start Back Alley Brawl. Meet Kent at the Malibu on foot, defeat the chef, collect his phone, and take Lance’s Infernus to Ammu-Nation and Ocean View Hotel for $200. This adaptation omits the rival-chef ambush and shop tutorial. Playable progression ends at Ocean View Hotel.
+
+![Back Alley Brawl in the PS1 emulator](docs/screenshots/back-alley-brawl.png)
 
 ![Opening cutscene running in the PS1 emulator](docs/screenshots/opening-story.png)
 
@@ -69,7 +71,7 @@ On foot, press Start for the animation catalog. Left or Right selects a clip, Up
 
 The clock advances one game minute per real second. L2 advances six hours and L1 cycles the seven imported timecycle tables. Sky and ambient shading interpolate between hourly entries. The renderer selects nearby exterior lights from the citywide retail placements. Traffic signals cycle at intersections, and cars use the headlight and taillight positions in their original models. Braking at speed produces tyre smoke, and a fresh dent emits impact sparks. The complete particle configuration and texture dictionary are on disc. Smoke, skid marks, explosions and blood pools use untextured primitives. Only the corona sprite is needed from the particle dictionary for lights.
 
-The actor bank contains the registered vehicle and pedestrian assets, shared wheels and additional character/cutscene assets. The northern block displays a parked Taxi and Sentinel and two pedestrians walking short sidewalk routes. The parked cars use rectangular contact bounds. Elsewhere on exterior streets, cars and pedestrians follow the retail route graph. The opening mission routes use imported script data. Full campaign scripting remains future work.
+The actor bank contains the registered vehicle and pedestrian assets, shared wheels and additional character/cutscene assets. The northern block displays a parked Taxi and Sentinel and two pedestrians walking short sidewalk routes. The parked cars use rectangular contact bounds. Elsewhere on exterior streets, cars and pedestrians follow the retail route graph. The opening mission routes use imported script data. The build imports the original main.scm and indexes all 97 mission blocks, including vehicle jobs and races. Later missions still need executable PS1 gameplay logic.
 
 ## Whole city
 
