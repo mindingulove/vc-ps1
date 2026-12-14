@@ -55,5 +55,6 @@ with (root / "build/disc/vehicle_dynamics.h").open("w") as header:
         values = [max(1, round(float(h[i])*scale)) for i, scale in [(20,28),(21,780),(25,64),(26,-64),(23,256)]]
         values.extend(round(float(h[i])*scale) for i,scale in [(3,64),(6,64),(8,256),(9,256),(27,256),(28,256),(10,256),(17,256),(4,64),(5,64),(19,4096/360),(0,1)])
         values.append(max(1,round(car["scale"]*32)))
-        print("{" + ",".join(map(str, values)) + ",'" + h[14] + "'},", file=header)
+        drive = "R" if car["model"] == "infernus" else h[14]
+        print("{" + ",".join(map(str, values)) + ",'" + drive + "'},", file=header)
     print("};", file=header)

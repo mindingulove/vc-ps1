@@ -516,7 +516,7 @@ int main(int argc,char **argv){
         }
         if(variant && !strncmp(variant,"power-corner-",13)){
             static int start,origin[2],rear_ticks,front_ticks,peak,settled;
-            int model=!strcmp(variant+13,"fwd")?2:!strcmp(variant+13,"rwd")?5:10;
+            int model=!strcmp(variant+13,"fwd")?2:!strcmp(variant+13,"rwd")?5:!strcmp(variant+13,"infernus")?10:0;
             if(state.frames==4)*(int *)(ram+(strtoul(getenv("VC_ROSTER_REQUEST"),NULL,16)&0x1fffff))=model;
             int id=*(int *)(ram+(strtoul(getenv("VC_ROSTER_IDS"),NULL,16)&0x1fffff));
             if(id!=model)continue;
@@ -541,7 +541,7 @@ int main(int argc,char **argv){
                 printf("Powered corner model %d: %d front-slip, %d rear-slip ticks, peak outward speed %.2f, recovered %d\n",model,front_ticks,rear_ticks,peak/256.,settled);
                 if(!settled || front_ticks<4)return 1;
                 if(model==2)return rear_ticks>2 || peak>2*256;
-                if(model==5)return rear_ticks<4 || peak<6*256;
+                if(model==5 || model==10)return rear_ticks<4 || peak<6*256;
                 return peak>9*256;
             }
             continue;
