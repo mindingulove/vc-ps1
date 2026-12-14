@@ -156,6 +156,7 @@ static void boot_error(const char *label);
 static int target_step, target_owner=-1, riot_hits, riot_deaths;
 static int car_objective(int step){return step==16 || step==17 || (step>=21 && step<=23);}
 static int mission_actor(int step){return step==16 || step==17;}
+static int race_index,race_point=-1,race_limit;
 #include "city_map.h"
 #include "arrival.h"
 
@@ -513,12 +514,8 @@ static void drive(int buttons) {
     if(!(buttons&PAD_R1))run.rear_roll=(run.rear_roll+axle_phase[0]/2)&4095;
 
     run.x=nx;run.y=ny;
-    int curb_loss=suspension(nx,ny,1,on_chunk && hits==run.solid_hits?wheel_samples:NULL);
+    suspension(nx,ny,1,on_chunk && hits==run.solid_hits?wheel_samples:NULL);
     chassis_motion(lateral_load,run.speed-previous_speed);
-    if(curb_loss){
-        run.hits++;
-        run.speed-=bound(run.speed,-curb_loss,curb_loss);
-    }
     if (!run.stage && run.y > 27*UNIT) run.stage=1;
     if (run.stage==1 && run.y < -24*UNIT) run.stage=2;
 }
@@ -2045,12 +2042,12 @@ int main(void) {
             update_wanted();
             const char *objective=run.death_until?"WASTED":VSync(-1)<busted_until?"BUSTED":!in_route?"FREE DRIVE":run.stage==0?"NORTH CHECKPOINT":
                                   run.stage==1?"RETURN TO START":"ROUTE COMPLETE";
-            if(run.story_step && !clip_open){
+            if(run.story_step && !clip_open && race_point<0){
                 objective=update_story(px,py);
             }
             char indicator[]="GEAR 1";
             indicator[5]=run.gear?'0'+run.gear:'R';
-            if(!clip_open && !map_open)objective=safehouse_prompt(edge,objective);
+            if(!clip_open && !map_open)objective=street_race_prompt(edge,safehouse_prompt(edge,objective));
             void *next=FntSort(order,hud_packets,8,8,clip_open?clips[clip_index].package:label);
             next=FntSort(order,next,8,22,clip_open?clips[clip_index].name:run.on_foot?"TOMMY   ON FOOT":indicator);
             if(!clip_open){

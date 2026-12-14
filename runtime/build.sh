@@ -36,9 +36,9 @@ for lib in psxpress psxgpu psxgte psxcd psxspu psxetc psxapi c; do
 done
 # The R3000A observes the old register when a branch-delay-slot load is
 # consumed by the following instruction. Keep Clang from scheduling such loads.
-"$llvm/clang" --target=mipsel-none-elf -march=mips1 -mabi=32 -mno-abicalls -fno-pic -msoft-float -mno-check-zero-division -G0 -ffreestanding -Oz -mllvm -inline-threshold=12 -mllvm -disable-mips-delay-filler -I"$sdk/include/libpsn00b" -I"$out" -c runtime/main.c -o "$out/main.o"
+"$llvm/clang" --target=mipsel-none-elf -march=mips1 -mabi=32 -mno-abicalls -fno-pic -msoft-float -mno-check-zero-division -G0 -ffunction-sections -fdata-sections -ffreestanding -Oz -mllvm -inline-threshold=12 -mllvm -disable-mips-delay-filler -I"$sdk/include/libpsn00b" -I"$out" -c runtime/main.c -o "$out/main.o"
 "$llvm/clang" --target=mipsel-none-elf -march=mips1 -msoft-float -mno-abicalls -c runtime/project.S -o "$out/project.o"
-ld.lld -m elf32ltsmip -T "$sdk/lib/libpsn00b/ldscripts/exe.ld" -u _start -Map="$out/ocean.map" "$out/main.o" "$out/project.o" -L"$out/libs" --start-group -lpsxpress_exe_nogprel -lpsxgpu_exe_nogprel -lpsxgte_exe_nogprel -lpsxcd_exe_nogprel -lpsxspu_exe_nogprel -lpsxetc_exe_nogprel -lpsxapi_exe_nogprel -lc_exe_nogprel --end-group -o "$out/ocean.elf"
+ld.lld --gc-sections -m elf32ltsmip -T "$sdk/lib/libpsn00b/ldscripts/exe.ld" -u _start -Map="$out/ocean.map" "$out/main.o" "$out/project.o" -L"$out/libs" --start-group -lpsxpress_exe_nogprel -lpsxgpu_exe_nogprel -lpsxgte_exe_nogprel -lpsxcd_exe_nogprel -lpsxspu_exe_nogprel -lpsxetc_exe_nogprel -lpsxapi_exe_nogprel -lc_exe_nogprel --end-group -o "$out/ocean.elf"
 "$llvm/llvm-objcopy" -O binary "$out/ocean.elf" "$out/ocean.raw"
 python3 runtime/package.py "$out"
 sh runtime/package_disc.sh "$out"

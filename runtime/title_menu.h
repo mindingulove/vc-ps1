@@ -74,6 +74,8 @@ static void restore_game(struct SaveRecord record){
     if((record.story_step==13 || record.story_step==14) && !record.reserved[6]){
         record.story_step=12;run.story_passenger=0;
     }
+    if(record.story_step==26 || record.story_step==30)record.story_step--;
+    if(record.story_step==27)report_crime(101);
     if(record.story_step==12)run.lance_car=-1;
     if(record.story_step==13 || record.story_step==14)run.lance_car=run.vehicle_model;
     run.story_step=record.story_step;run.money=record.money;run.health=record.health;

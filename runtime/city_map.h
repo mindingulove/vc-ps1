@@ -158,11 +158,12 @@ static void road_view(int hud){
                 map_panel(house_markers+i,sx-1,sy-1,3,3,45,210,run.safehouses_owned&(1u<<i)?240:65);
         }
     }
-    if(run.story_step>0 && run.story_step<=(int)COUNT(mission_stops)){
-        const struct MissionStop *goal=mission_stops+run.story_step-1;
-        int pickup=run.story_step==11 || ((run.story_step==6 || run.story_step>=13) && run.story_passenger==1);
-        int dx=left+(map_coord(pickup?run.passenger_x:goal->x,0)*span>>17);
-        int dy=top+(map_coord(pickup?run.passenger_y:goal->y,1)*span>>17);
+    if(race_point>=0 || (run.story_step>0 && run.story_step<=(int)COUNT(mission_stops))){
+        const struct MissionStop *goal=mission_stops+(run.story_step>0?run.story_step-1:0);
+        const int *gate=race_point>=0?race_points[street_races[race_index].start+race_point]:0;
+        int pickup=run.story_step==31 || run.story_step==11 || ((run.story_step==6 || run.story_step>=13) && run.story_passenger==1);
+        int dx=left+(map_coord(gate?gate[0]:pickup?run.passenger_x:goal->x,0)*span>>17);
+        int dy=top+(map_coord(gate?gate[1]:pickup?run.passenger_y:goal->y,1)*span>>17);
         if(hud){
             int a=dx-mx,b=dy-my;
             dx=(a*cosine+b*sine)>>12;dy=(b*cosine-a*sine)>>12;

@@ -291,8 +291,8 @@ static void street_people(void){
         }else if(i==3 && mission_actor(run.story_step)){
             const struct MissionStop *stop=mission_stops+run.story_step-1;
             x=stop->x+3*UNIT;y=stop->y+UNIT;z=stop->z;pose=0;
-        }else if(i==3 && run.story_step==10){
-            const struct MissionStop *alley=mission_stops+9;
+        }else if(i==3 && (run.story_step==10 || run.story_step==26 || run.story_step==30)){
+            const struct MissionStop *alley=mission_stops+run.story_step-1;
             x=alley->x;y=alley->y;z=alley->z;pose=0;
         }else if(routes){
             const struct RouteActor *a=walkers+i;if(!a->active && !(i<2 && impacted_cars[i].active) && !(i>=2 && ped_bodies[index].down_until))continue;
@@ -386,6 +386,7 @@ static void street_people(void){
                 }
                 int route_x=x,route_y=y;
                 x+=p->offset_x;y+=p->offset_y;
+                if(!driver && i==3 && (run.story_step==26 || run.story_step==30))flee_steps[index]=2;
                 if(!driver && counter_until[index])punch_weight=fight_ped(index,p,clock,&x,&y,&z,&angle,&pose);
                 else if(flee_steps[index]){
                     int dx=p->x-px,dy=p->y-py;

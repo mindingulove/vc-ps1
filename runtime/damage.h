@@ -142,12 +142,12 @@ static void dent(int world_x, int world_y, int face,int local_x,int local_y,int 
     int ox = p->x - rest->x + direction_x * move / 4096;
     int oy = p->y - rest->y + direction_y * move / 4096;
     if((fold<0 && oy>fold)||(fold>0 && oy<fold))oy=fold;
+    fit_wheel_arch(run.vehicle_model,rest->x,rest->y,rest->z,&ox,&oy);
     int len = root_int(ox * ox + oy * oy);
     if (len > dentable[i]) {
       ox = ox * dentable[i] / len;
       oy = oy * dentable[i] / len;
     }
-    fit_wheel_arch(run.vehicle_model,rest->x,rest->y,rest->z,&ox,&oy);
     if (p->x != rest->x + ox || p->y != rest->y + oy)
       changed++;
     p->x = rest->x + ox;

@@ -212,13 +212,14 @@ static int wheel_reference(int i){
     return suspension_ready?(supports[i].height_q8>>8)-RADIUS+contact_wheels[i].z:chassis_height-40;
 }
 
-static int suspension(int x, int y, int detect,const struct GroundSample *samples) {
+static struct Particle *emit_fx(int smoke,int lx,int ly,int lz);
+static void suspension(int x, int y, int detect,const struct GroundSample *samples) {
   if(!samples)set_contact_wheels();
   int id=roster_ids[run.vehicle_model];
   struct Dynamics tune=dynamics[handling_id(run.vehicle_model)];
   int sine = isin(run.heading), cosine = icos(run.heading), height_sum = 0;
   int left_sum = 0, right_sum = 0, front_sum = 0, back_sum = 0;
-  int impact = 0, strongest = 0, hit_x = 0, hit_y = 0, hit_wheel = 0, rise = 0;
+  int strongest = 0, hit_wheel = 0, rise = 0;
   int grounded = 0;
   run.wheel_mask=0;
   struct GroundSample terrain[4];
@@ -257,9 +258,6 @@ static int suspension(int x, int y, int detect,const struct GroundSample *sample
       int approach = -(run.speed * ((nx * sine + ny * cosine) >> 12)) >> 12;
       if (approach > strongest) {
         strongest = approach;
-        impact = i + 1;
-        hit_x = nx;
-        hit_y = ny;
         hit_wheel = i;
         rise = sample.height - s->surface.height;
       }
@@ -355,12 +353,11 @@ static int suspension(int x, int y, int detect,const struct GroundSample *sample
     run.travel[i] = supports[i].travel;
   }
   suspension_ready = 1;
-  if (impact && strongest >= 12) {
+  if (strongest >= 12) {
     run.hit_wheel = hit_wheel + 1;
     run.curb_rise = rise;
-    dent(hit_x, hit_y, 10 + hit_wheel, contact_wheels[hit_wheel].x, contact_wheels[hit_wheel].y,
-         contact_wheels[hit_wheel].z + supports[hit_wheel].travel - RADIUS);
-    return 1+strongest/8;
+    const struct Wheel *wheel=contact_wheels+hit_wheel;
+    int z=supports[hit_wheel].surface.height+3-chassis_height;
+    for(int i=0;i<10;i++)emit_fx(0,wheel->x,wheel->y,z);
   }
-  return 0;
 }

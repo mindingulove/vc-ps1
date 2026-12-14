@@ -28,9 +28,13 @@ The title screen opens before city assets load. Use Up/Down and Cross (arrow key
 
 Eleven cutscenes use the PC camera tracks, animated models, and dialogue. Dialogue shots follow the actors’ head positions for tighter framing. The converter renders 256×160 frames at eight frames per second with 256×256 actor texture tiles. The PlayStation motion decoder plays the movies in 15-bit color.
 
-After The Party, meet Kent at the Malibu, defeat the chef, collect his phone, and drive Lance to Ammu-Nation and Ocean View Hotel for $200. Return to Ken for Jury Fury. Damage the Admiral and Sentinel while keeping the jurors alive to earn $400. In Riot, collect the work clothes, start the factory fight, then destroy the three Spand Express vans for $1,000. The PS1 adaptations use fewer simultaneous actors and vehicles. The hammer sequence, rival-chef ambush, and shop tutorial are omitted. Story progression currently ends after Riot.
+After The Party, meet Kent at the Malibu, defeat the chef, collect his phone, and drive Lance to Ammu-Nation and Ocean View Hotel for $200. Return to Ken for Jury Fury. Damage the Admiral and Sentinel while keeping the jurors alive to earn $400. In Riot, collect the work clothes, start the factory fight, then destroy the three Spand Express vans for $1,000. The PS1 adaptations use fewer simultaneous actors and vehicles. The hammer sequence, rival-chef ambush, and shop tutorial are omitted. After Riot, meet Cortez at the yacht for Treacherous Swine ($250) and Mall Shootout ($500). Pursue Gonzalez outside the penthouse and lose the police or stop a car at Pay ’n’ Spray. Intercept the fleeing mall courier, collect the chips on foot, and bring them back to the yacht. These two adaptations use street-level encounters and omit the penthouse interior, French agents, motorcycle chase, and cinematics. The current playable story route ends at Mall Shootout.
+
+Sunshine Autos offers checkpoint time trials for all six retail street-race courses. At the garage board on foot in Free Roam or after Mall Shootout, press R3 to choose a course and L3 to pay the entry fee. Stop your car at the marked start, then follow the radar gates before the clock expires. Leaving the car during the run forfeits the entry. Courses use retail gate positions, fees and prizes. The PS1 time trials use a course timer in place of the retail three-car field.
 
 Seven safehouses use the original map coordinates and prices. Green dots on the full map indicate houses for sale. Walk to the entrance and press L3 (H on Mac) to buy. A cyan dot marks an owned house. Press L3 there to save to memory card.
+
+![Tyre sparks while climbing the Ocean Drive curb](docs/screenshots/curb-sparks.png)
 
 ![Back Alley Brawl in the PS1 emulator](docs/screenshots/back-alley-brawl.png)
 
@@ -118,7 +122,7 @@ uv run --script world/pack_arrivals.py
 
 ## Current disc
 
-Free Roam starts in the resident Ocean Drive block with the approved planar hotel and the assembled Infernus. Each tyre samples a quarter-metre height and surface grid baked from the placed retail road COL and low hotel support surfaces. Four damped supports drive chassis height, pitch and roll, and move each wheel through its suspension travel. When a wheel crosses a raised curb, the contacted wheel and the local edge normal locate the body dent. A shallow approach climbs the curb using wheel suspension. A hard lateral impact scrubs speed and can dent the panel while preserving the direction of travel. Continue north past the checkpoint to enter the streamed block. The original return checkpoint still works. Each wheel retains its original mesh. The PS1 implementation uses LocalDentIII's rest-space smoothstep and contact-episode approach with integer math. Panel splitting, hinge failures and detached parts remain future work.
+Free Roam starts in the resident Ocean Drive block with the approved planar hotel and the assembled Infernus. Each tyre samples a quarter-metre height and surface grid baked from the placed retail road COL and low hotel support surfaces. Four damped supports drive chassis height, pitch and roll, and move each wheel through its suspension travel. The suspension lifts each wheel over raised sidewalks. Fast curb crossings emit sparks at the tyre contact point. Vehicle damage comes from solid impacts such as striking a wall. Continue north past the checkpoint to enter the streamed block. The original return checkpoint still works. Each wheel retains its original mesh. The PS1 implementation uses LocalDentIII's rest-space smoothstep and contact-episode approach with integer math. Panel splitting, hinge failures and detached parts remain future work.
 
 From this checkout, regenerate the packed level, build the disc and replay the controller test with:
 

@@ -123,11 +123,11 @@ int main(int argc,char **argv){
     struct retro_system_av_info av; retro_get_system_av_info(&av);
     unsigned char *ram=retro_get_memory_data(RETRO_MEMORY_SYSTEM_RAM);
     unsigned finish_wheels=0;
-    int last_stage=-1, braking=0, braked=0, start_speed=0, finish_hits=0;
+    int last_stage=-1, braking=0, braked=0, start_speed=0, finish_crossings=0;
     int last_gameframe=-1,turning=0,finish_frame=0,reverse=0;
     struct State state={0};
     int supported=0,travel_min=0,travel_max=0,max_split=0;
-    int clean_before_curb=1;
+    int clean_before_curb=1,post_contacts=0;
     const char *variant=getenv("VC_CURB_TEST");
     int slow=variant && strcmp(variant,"slow")==0;
     int left=variant && strcmp(variant,"left")==0;
@@ -249,6 +249,69 @@ int main(int argc,char **argv){
                 printf("Safehouse ownership mask %x, balance %d, card writes %d\n",state.safehouses_owned,state.money,state.save_generation);
                 return !(state.money==0 && state.safehouses_owned==64);
             }
+            continue;
+        }
+        if(variant && !strcmp(variant,"street-races")){
+            static int course,balance=100000,ticks,paid;
+            struct State *live=(struct State *)(ram+address);
+            int point=*(int *)(ram+(strtoul(getenv("VC_RACE_POINT"),NULL,16)&0x1fffff));
+            int selected=*(int *)(ram+(strtoul(getenv("VC_RACE_INDEX"),NULL,16)&0x1fffff));
+            const int *gates=(int *)(ram+(strtoul(getenv("VC_RACE_GATES"),NULL,16)&0x1fffff));
+            const int starts[]={0,24,50,79,126,175};
+            const int fees[]={100,500,1000,2000,5000,10000};
+            if(state.frames<5)continue;
+            pressed=0;
+            if(point<0 && paid){
+                balance+=3*fees[course];
+                if(state.money!=balance)return 1;
+                paid=0;
+                if(++course==6){printf("Completed six courses, balance %d\n",balance);return 0;}
+            }
+            if(point<0){
+                live->on_foot=1;live->player_x=-75960;live->player_y=28587;
+                *(int *)(ram+(strtoul(getenv("VC_FOOT_HEIGHT"),NULL,16)&0x1fffff))=-251;
+                if(!course)live->money=balance;
+                if(++ticks%9==3)pressed=1u<<(selected==course?RETRO_DEVICE_ID_JOYPAD_L3:RETRO_DEVICE_ID_JOYPAD_R3);
+            }else{
+                if(state.money!=balance-fees[course])return 1;
+                paid=1;
+                const int *gate=gates+3*(starts[course]+point);
+                live->on_foot=0;live->speed=0;live->x=gate[0];live->y=gate[1];
+                *(int *)(ram+(strtoul(getenv("VC_CHASSIS"),NULL,16)&0x1fffff))=gate[2]+40;
+            }
+            continue;
+        }
+        if(variant && !strcmp(variant,"campaign-cortez")){
+            static int last_step, ticks, retry;
+            struct State *live=(struct State *)(ram+address);
+            int *ped=(int *)(ram+(strtoul(getenv("VC_PED_BODY"),NULL,16)&0x1fffff))+9;
+            int *floor=(int *)(ram+(strtoul(getenv("VC_FOOT_HEIGHT"),NULL,16)&0x1fffff));
+            const int marks[][3]={{-29500,-5458,-168},{16649,83571,83},{16515,83539,88},
+                {7075,109139,39},{-29500,-5458,-168},{-14402,21803,-18},{-14402,21803,-18},
+                {-14402,21803,-18},{-29546,-5467,-168}};
+            if(state.frames<5)continue;
+            if(!state.story_step){live->story_step=24;continue;}
+            int step=state.story_step;
+            if(step==33){
+                printf("Cortez payouts %d, courier escape retry %d\n",state.money,retry);
+                return !(state.money==750 && retry==2);
+            }
+            if(step<24 || step>32)return 1;
+            if(step!=last_step){last_step=step;ticks=0;}
+            if(++ticks>180){printf("Cortez objective stalled at %d\n",step);return 1;}
+            const int *point=marks[step-24];
+            live->player_x=point[0];live->player_y=point[1];*floor=point[2];live->on_foot=1;
+            if(step==26 || step==30){
+                if(step==30 && !retry && ped[0]){live->player_x+=100*64;retry=1;}
+                else if(ticks>8 && ped[0])ped[8]=100;
+            }
+            if(step==27){
+                if(ticks==1 && state.wanted<2)return 1;
+                if(ticks>8){live->on_foot=0;live->x=point[0];live->y=point[1];live->speed=0;
+                    *(int *)(ram+(strtoul(getenv("VC_CHASSIS"),NULL,16)&0x1fffff))=point[2]+40;}
+            }
+            if(step==28 && retry==1)retry=2;
+            if(step==31){live->player_x=state.passenger_x;live->player_y=state.passenger_y;*floor=state.passenger_z;}
             continue;
         }
         if(lawyer){
@@ -2598,23 +2661,24 @@ int main(int argc,char **argv){
             int ok=state.speed<=6 && !state.dented && !state.hits;
             retro_unload_game();retro_deinit();return ok?0:1;
         }
-        if((right || left) && state.hit_wheel && state.hits){
+        if((right || left) && state.hit_wheel && state.sparks_visible){
             printf("Opposite approach: impacted wheel=%d, curb rise=%d/64 m, dent changes=%d\n",
                    state.hit_wheel,state.curb_rise,state.dented);
-            int ok=state.speed>0 && state.hit_wheel==(right?4:2) && state.dented>0 && state.curb_rise>=3;
+            int ok=state.speed>0 && state.hit_wheel==(right?4:2) && !state.dented && !state.hits && state.vehicle_health==100 && state.curb_rise>=3;
             retro_unload_game();retro_deinit();return ok?0:1;
         }
         static int logged_hits;
         if(!variant && state.hits!=logged_hits){
             printf("Contact at %.1f, %.1f heading %d speed %d kind %d curb wheel %d\n",
                    state.x/64.,state.y/64.,state.heading,state.speed,state.solid_kind,state.hit_wheel);
+            if(state.solid_kind==12)post_contacts+=state.hits-logged_hits;
             logged_hits=state.hits;
         }
         static int smoke,sparks;
         if(!variant && state.smoke_visible && !state.hits && !smoke){
             smoke=state.smoke_visible;snapshot="build/disc/tyre-smoke.ppm";want_capture=1;
         }
-        if(!variant && state.sparks_visible && state.dented && !sparks){
+        if(!variant && state.sparks_visible && state.hit_wheel && !sparks){
             sparks=state.sparks_visible;printf("Impact sparks %d, tyre smoke %d\n",sparks,smoke);snapshot="build/disc/sparks.ppm";want_capture=1;
         }
         if(state.stage!=last_stage){
@@ -2622,7 +2686,7 @@ int main(int argc,char **argv){
                 state.stage,state.frames,state.x,state.y,state.worst);
             last_stage=state.stage;want_capture=1;
             if(state.stage==1)turning=1;
-            if(state.stage==2){finish_hits=state.hits;finish_frame=state.frames;}
+            if(state.stage==2){finish_crossings=state.curb_crossings;finish_frame=state.frames;}
         }
         if(state.frames<5)continue;
         if(slow || left || right){
@@ -2642,7 +2706,7 @@ int main(int argc,char **argv){
         if(state.frames==5){snapshot="build/disc/start.ppm";want_capture=1;}
         if(state.frames==30)want_capture=1;
         if(finish_frame && state.frames==finish_frame+3){snapshot="build/disc/complete.ppm";want_capture=1;}
-        if(state.stage==2 && state.hits>finish_hits){
+        if(state.stage==2 && state.curb_crossings>finish_crossings && state.hit_wheel){
             if(state.hit_wheel>=1 && state.hit_wheel<=4)finish_wheels|=1u<<(state.hit_wheel-1);
             pressed=1u<<RETRO_DEVICE_ID_JOYPAD_Y;
             if(state.gear==0 && state.speed<0){reverse=1;break;}
@@ -2668,6 +2732,13 @@ int main(int argc,char **argv){
     }
     printf("frames=%d vblanks=%d worst=%d stage=%d braked=%d collisions=%d\n",
            state.frames,state.vblanks,state.worst,state.stage,braked,state.hits);
+    int curb_clean=!state.dented && state.hits==post_contacts && state.vehicle_health==100;
+    // The curb replay ends with an intact car. Strike the hotel for the dent comparison.
+    int wall_pose[]={25*64,8*64,3072,44};
+    memcpy(ram+address,wall_pose,sizeof(wall_pose));
+    pressed=1u<<RETRO_DEVICE_ID_JOYPAD_B;
+    for(int i=0;i<120 && !((struct State *)(ram+address))->dented;i++)retro_run();
+    pressed=0;
     // Compare the live mesh with its rest mesh, then render both at the
     // identical stopped inspection pose. Only the comparison pass edits RAM.
     unsigned body=strtoul(argv[5],NULL,16)&0x1fffff;
@@ -2701,9 +2772,12 @@ int main(int argc,char **argv){
     }
     unsigned stack_bound=0x200000-stack_low;
     printf("suspension: supported on four wheels %d/%d frames; travel [%d,%d]/64 m; max split %d/64 m; impacted wheel %d; curb rise %d/64 m\n",supported,state.frames,travel_min,travel_max,max_split,state.hit_wheel,state.curb_rise);
-    int passed=!state.solid_hits && clean_before_curb && supported>100 && max_split>=3 && travel_min>=-11 &&
-               travel_max<=16 && (finish_wheels&8) && state.curb_rise>=3 &&
-               state.stage==2 && braked && state.hits>finish_hits && reverse &&
+    printf("Curb run: dents %d health %d posts %d solids %d wheels %u crossings %d to %d reverse %d gear %d\n",
+           state.dented,state.vehicle_health,post_contacts,state.solid_hits,finish_wheels,finish_crossings,state.curb_crossings,reverse,state.peak_gear);
+    printf("Curb clean %d prior %d dent limits exceeded %d peak squared %d RAM end %u\n",curb_clean,clean_before_curb,over_limit,peak_sq,end);
+    int passed=curb_clean && state.solid_hits==post_contacts && clean_before_curb && supported>100 && max_split>=3 && travel_min>=-11 &&
+               travel_max<=16 && finish_wheels && state.curb_rise>=3 &&
+               state.stage==2 && braked && state.curb_crossings>finish_crossings && state.hit_wheel && reverse &&
                state.peak_gear==5 && moved>0 && moved<(int)count && !wheel_changes && !over_limit && peak_sq<=43*43 && stack_bound<0x4000 && end+state.heap_bytes+stack_bound<=0x200000 && state.vram_bytes<=1048576;
     printf("gears forward=%d reverse=%d refresh=%.4f Hz average=%.2f fps worst=%.2f ms\n",
            state.peak_gear,reverse,av.timing.fps,(state.frames-1)*av.timing.fps/state.vblanks,
