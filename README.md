@@ -62,6 +62,11 @@ Seven safehouses use the original map coordinates and prices. Green dots on the 
 | Run on foot | Hold Cross while moving | Hold Left Shift while moving |
 | Jump on foot | Square | Space |
 | Map | Start | M or Escape |
+| Open or close trainer during gameplay (close map or animation browser first) | Hold L1, tap Start | Hold Left Option, tap M or Escape |
+| Move through trainer options or cars | D-pad up/down | Up/Down arrows |
+| Select option or spawn highlighted car | Cross | Return |
+| Previous or next page in Spawn Car | D-pad left/right | Left/Right arrows |
+| Back one menu, or close trainer from its main screen | Circle | Backspace (Delete on Mac) |
 
 Walking past a pedestrian nudges them aside. Sprinting into one plays a knockdown animation. Both contacts leave the wanted level unchanged. A faster front-bumper hit lifts a pedestrian onto the hood. The fall animation continues as the body moves with the car and slides off the fender. To use custom fall and ejection animations, append `--ragdoll "/path/to/mod-folder"` to the build command. The exporter accepts the Inventor LS PAK or a classic ped.ifp.
 
