@@ -652,6 +652,14 @@ static inline __attribute__((always_inline)) int outside_view(const struct Scree
     return (pa&pb&pc&0x08000800u)!=0;
 }
 
+// Inside this rectangle, all three pairwise GPU spans fit even if some
+// vertices are just off screen. The per-edge clipper handles the rest.
+static inline __attribute__((always_inline)) unsigned outside_gpu_guard(const struct Screen *v){
+    uint32_t xy;
+    __builtin_memcpy(&xy,v,4);
+    return (((xy & 0x07ff07ffu)+0x00800100u) & 0x06000400u);
+}
+
 // Exact unsigned division by twelve for three positive projected depths.
 static inline __attribute__((always_inline)) int face_bucket(unsigned depth_sum){
     return ((uint64_t)depth_sum*0xaaaaaaabu)>>35;
@@ -769,8 +777,7 @@ static __attribute__((noinline)) void emit_triangle(const struct Screen *a,const
                    const unsigned char *uv,const struct Face *f,int ground,int single_sided,int guard) {
     int ax=a->x,bx=b->x,cx=c->x;
     int ay=a->y,by=b->y,cy=c->y;
-    if ((ax<0 && bx<0 && cx<0) || (ax>=320 && bx>=320 && cx>=320) ||
-        (ay<0 && by<0 && cy<0) || (ay>=240 && by>=240 && cy>=240)) return;
+    if(outside_view(a,b,c))return;
     if(guard && (unsigned)(ax|ay|bx|by|cx|cy)>511 && (abs(ax-bx)>1023 || abs(ax-cx)>1023 || abs(bx-cx)>1023 ||
                  abs(ay-by)>511 || abs(ay-cy)>511 || abs(by-cy)>511 ||
                  ax<=-1023 || bx<=-1023 || cx<=-1023 || ax>=1023 || bx>=1023 || cx>=1023 ||
@@ -779,7 +786,8 @@ static __attribute__((noinline)) void emit_triangle(const struct Screen *a,const
     }
     int area=(bx-ax)*(cy-ay)-(by-ay)*(cx-ax);
     if (!area || ((single_sided || material_single_sided(f)) && area>0)) return;
-    int bucket=(a->depth+b->depth+c->depth)/12;
+    int z=face_bucket(a->depth+b->depth+c->depth);
+    int bucket=z;
     if(cabin_lining(f))bucket=far_edge_bucket(a,b,c);
     if(f->tex==254 && (f->shade&0xb0) && bucket>24 && bucket<1000 && !close_architecture(f,bucket*4) && !hotel_face_near(f,bucket*4)){
         bucket=facade_depth(a,b,c,bucket);
@@ -798,9 +806,9 @@ static __attribute__((noinline)) void emit_triangle(const struct Screen *a,const
     if(f->tex>=120 && f->tex<124)bucket=BUCKETS-181+bound(bucket>>6,0,95);
     if(f->tex==55)bucket=BUCKETS-210+bound(bucket/32,0,24);
     if(f->tex==51 || f->tex==59 || (ground && f->tex==NORTH_GRASS))
-        bucket=coastal_bucket((a->depth+b->depth+c->depth)/12)+((f->tex==59 && (f->shade&128))?BUCKETS/2:0);
+        bucket=coastal_bucket(z)+((f->tex==59 && (f->shade&128))?BUCKETS/2:0);
     if(f->tex==57 || (f->tex==251 && (f->shade&16)) || (f->tex==253 && f->shade==126))
-        bucket=BUCKETS-700+bound(((a->depth+b->depth+c->depth)/12)>>3,0,170);
+        bucket=BUCKETS-700+bound((z)>>3,0,170);
     if((f->tex==250 || f->tex==253) && f->shade==127)bucket=BUCKETS-300;
     if(f->tex==OCEAN_TOWER)bucket=hotel_bucket(bucket);
     if(f->tex==52 || (f->tex==253 && f->shade==125))bucket=BUCKETS-1;
@@ -895,14 +903,14 @@ static __attribute__((noinline)) void emit_triangle(const struct Screen *a,const
         p->tpage=style->tpage;p->clut=style->clut;
         submit_textured(packet,bucket,style->window);return;
     }else if(tex==251){
-        int slot=f->shade&15;
+        const struct RigidStyle *style=&wall_styles[city_tex_slot][f->shade&15];
         setRGB0(p,street_shade,street_shade,street_shade);
-        p->tpage=getTPage(0,0,832+(city_tex_slot/4)*64,0);
-        p->clut=getClut(512+16*city_tex_slot,189);
-        window=(RECT){8*(city_tex_slot%4)+2*(slot%4),16+2*(slot/4),30,30};
-    }else if(tex==250 || tex==253){
-        p->tpage=getTPage(0,0,320+(city_tex_slot/4)*64,0);
-        p->clut=getClut(512+16*city_tex_slot,190);window=(RECT){8*(city_tex_slot%4),24,24,24};
+        p->tpage=style->tpage;p->clut=style->clut;
+        submit_textured(packet,bucket,style->window);return;
+    }else if(tex==250){
+        const struct RigidStyle *style=floor_styles+city_tex_slot;
+        p->tpage=style->tpage;p->clut=style->clut;
+        submit_textured(packet,bucket,style->window);return;
     }else return;
     setTexWindow_T(&packet->window,&window);
     submit_textured(packet,bucket,packet->window.code[0]);
@@ -972,8 +980,7 @@ static int clamp_screen(int v) {
 // interpolation. The greatest depth difference produces the greatest error.
 static void surface_triangle(const struct Screen *a,const struct Screen *b,const struct Screen *c,
                           const unsigned char *uv,const struct Face *f,int level){
-    if((a->x<0 && b->x<0 && c->x<0) || (a->x>=320 && b->x>=320 && c->x>=320) ||
-       (a->y<0 && b->y<0 && c->y<0) || (a->y>=240 && b->y>=240 && c->y>=240))return;
+    if(outside_view(a,b,c))return;
     if(!level || (roster_drawing && abs(a->x-b->x)<=5 && abs(b->x-c->x)<=5 &&
         abs(c->x-a->x)<=5 && abs(a->y-b->y)<=5 && abs(b->y-c->y)<=5 && abs(c->y-a->y)<=5)){
         emit_triangle(a,b,c,f->tex==253?f->uv:uv,f,f->tex==252,0,1);return;
@@ -992,7 +999,7 @@ static void surface_triangle(const struct Screen *a,const struct Screen *b,const
     if(!split && hotel_face_near(f,z))split=hotel_edge_warps(p,q);
     if(split){
         int x=(p->vx+q->vx)/2,y=(p->vy+q->vy)/2;
-        int sx=clamp_screen(160+170*x/z),sy=clamp_screen(110+170*y/z);
+        int sx,sy;
         // Split along the rasterized edge so a neighbouring unsplit polygon
         // meets this one even when GTE projection rounded the endpoints.
         if((f->tex==54 || f->tex==59 || (building_floor_z!=-32768 && (f->tex==253 || f->tex==254))) && abs(p->x)<1023 && abs(q->x)<1023 && abs(p->y)<1023 && abs(q->y)<1023){
@@ -1001,6 +1008,9 @@ static void surface_triangle(const struct Screen *a,const struct Screen *b,const
             int wy=p->y*p->depth+q->y*q->depth;
             sx=(wx+(wx<0?-sum/2:sum/2))/sum;
             sy=(wy+(wy<0?-sum/2:sum/2))/sum;
+        }else{
+            sx=clamp_screen(160+170*x/z);
+            sy=clamp_screen(110+170*y/z);
         }
         struct Screen mid={sx,sy,z,x,y};
         int u=(uv[2*i]+uv[2*j]+1)/2,w=(uv[2*i+1]+uv[2*j+1]+1)/2;
@@ -1038,7 +1048,7 @@ static inline int screen_area(const struct Screen *a,const struct Screen *b,cons
         "nop\nnop\n.word 0x4a140006\n"
         ".word 0x4808c000\n" // mfc2 t0, MAC0
         "nop\nmove %0, $8"
-        : "=r"(area) : "r"(a),"r"(b),"r"(c) : "$8","memory");
+        : "=r"(area) : "r"(a),"r"(b),"r"(c),"m"(*a),"m"(*b),"m"(*c) : "$8");
     return area;
 }
 static inline __attribute__((always_inline)) void draw_rigid_faces(const struct Mesh *m,const unsigned short *indices,int count,int sided,int ground,int detailed_car){
@@ -1205,9 +1215,8 @@ static void draw_mesh_faces(const struct Mesh *mesh,int ground,int chase,int fir
         unsigned ia=f->ids[0],ib=f->ids[1],ic=f->ids[2];
         if(lod){ia=mesh->points[ia].pad;ib=mesh->points[ib].pad;ic=mesh->points[ic].pad;}
         const struct Screen *a=screen+ia,*b=screen+ib,*c=screen+ic;
-        if(a->depth>=NEAR_PLANE && b->depth>=NEAR_PLANE && c->depth>=NEAR_PLANE &&
-           ((a->x<0 && b->x<0 && c->x<0) || (a->x>=320 && b->x>=320 && c->x>=320) ||
-            (a->y<0 && b->y<0 && c->y<0) || (a->y>=240 && b->y>=240 && c->y>=240)))continue;
+        int in_front=(a->depth>=NEAR_PLANE)+(b->depth>=NEAR_PLANE)+(c->depth>=NEAR_PLANE);
+        if(!in_front || (in_front==3 && outside_view(a,b,c)))continue;
         bridge_support_behind_deck=view_above_support(f,mesh->points,ia,ib,ic);
         int ground_face=ground;
         // A long pavement face can span both sides of the player in depth.
@@ -1215,10 +1224,11 @@ static void draw_mesh_faces(const struct Mesh *mesh,int ground,int chase,int fir
         support_floor_face=building_floor_z!= -32768 ? below_car(mesh->points+ia,mesh->points+ib,mesh->points+ic) :
             (f->tex==252 || f->tex==59 || f->tex==54) && supports_vehicle(mesh->points+ia,mesh->points+ib,mesh->points+ic);
         int single_sided=traffic_mesh==1 || mesh==&hero;
-        if(a->depth>=NEAR_PLANE && b->depth>=NEAR_PLANE && c->depth>=NEAR_PLANE){
-            if(bridge_detail(f,(a->depth+b->depth+c->depth)/3))
+        if(in_front==3){
+            unsigned sum=a->depth+b->depth+c->depth;
+            if(sum<3*32*UNIT && bridge_detail(f,0))
                 surface_triangle(a,b,c,f->uv,f,2);
-            else if(close_architecture(f,(a->depth+b->depth+c->depth)/3) || hotel_face_near(f,(a->depth+b->depth+c->depth)/3))
+            else if((sum<3*12*UNIT && close_architecture(f,0)) || (sum<3*32*UNIT && hotel_face_near(f,0)))
                 surface_triangle(a,b,c,f->uv,f,2);
             else if(roster_drawing && (!lower_detail || f->tex!=253) && a->depth<800 && b->depth<800 && c->depth<800)
                 surface_triangle(a,b,c,f->uv,f,lower_detail?1:3);
@@ -1227,7 +1237,6 @@ static void draw_mesh_faces(const struct Mesh *mesh,int ground,int chase,int fir
             else emit_triangle(a,b,c,f->uv,f,ground_face,single_sided,1);
             continue;
         }
-        if(a->depth<NEAR_PLANE && b->depth<NEAR_PLANE && c->depth<NEAR_PLANE)continue;
         // Before intersecting the near plane, reject faces wholly beyond
         // a side plane. The viewport fits inside |x|, |y| <= depth once
         // GTE perspective division is unsaturated (depth >= lens/2).
@@ -1437,7 +1446,7 @@ static void draw_far_world(const struct Mesh *mesh,int first,int end,int lod,int
         int area=screen_area(a,b,c);
         if(!area || (area>0 && material_single_sided(f)))continue;
         int floor=building_floor_z!= -32768 && below_car(mesh->points+ia,mesh->points+ib,mesh->points+ic);
-        if((unsigned)(a->x|a->y|b->x|b->y|c->x|c->y)>511 &&
+        if((outside_gpu_guard(a)|outside_gpu_guard(b)|outside_gpu_guard(c)) &&
            (abs(a->x-b->x)>1023 || abs(a->x-c->x)>1023 || abs(b->x-c->x)>1023 ||
             abs(a->y-b->y)>511 || abs(a->y-c->y)>511 || abs(b->y-c->y)>511 ||
             abs(a->x)>=1023 || abs(b->x)>=1023 || abs(c->x)>=1023 ||

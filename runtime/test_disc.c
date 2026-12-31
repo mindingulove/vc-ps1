@@ -2629,6 +2629,7 @@ int main(int argc,char **argv){
         if(variant && (!strcmp(variant,"combat") || !strcmp(variant,"gunshot-flee") || !strcmp(variant,"gunshot-death") || !strcmp(variant,"aim-target") || !strcmp(variant,"weapon-aim") || !strcmp(variant,"dakota") || !strcmp(variant,"ped-hood") || !strcmp(variant,"ped-heavy") || !strcmp(variant,"ped-light") || !strcmp(variant,"traffic-signal") || !strcmp(variant,"bridge") || !strcmp(variant,"street-contact") || !strcmp(variant,"macalpin") || !strcmp(variant,"taxi") || !strcmp(variant,"city-drive") || !strcmp(variant,"city-curb") || !strcmp(variant,"beach") || !strcmp(variant,"storefront"))){
             static int point,remote_frame,remote_blanks,peak,previous,first_loads,previous_loads;
             static int timed_frames[2],timed_vblanks[2];
+            static int hotel_lod_frames;
             static const int waypoints[][2]={{55,110},{65,150},{71,181},{76,219},{78,248},{80,276},{86,305},{93,324}};
             double x=state.x/64.,y=state.y/64.;
             while(point<7 && y>=waypoints[point][1]-4)point++;
@@ -2636,6 +2637,15 @@ int main(int argc,char **argv){
             if(remote_frame && state.frames>remote_frame){
                 int elapsed=state.vblanks-previous;
                 int loaded=state.city_loads!=previous_loads;
+                const char *hotel_lod=getenv("VC_HOTEL_LOD");
+                if(!strcmp(variant,"city-drive") && hotel_lod && *hotel_lod){
+                    unsigned slots=*(unsigned *)(ram+(strtoul(hotel_lod,NULL,16)&0x1fffff));
+                    if(slots & (state.near_building_slots | state.far_building_slots)){
+                        puts("Hotel skyline and streamed mesh both selected");
+                        return 1;
+                    }
+                    if(slots)hotel_lod_frames++;
+                }
                 timed_frames[loaded]++;
                 timed_vblanks[loaded]+=elapsed;
                 if(elapsed>peak)peak=elapsed;
@@ -2648,6 +2658,10 @@ int main(int argc,char **argv){
                 double fps=remote_frame && state.vblanks>remote_blanks ? (state.frames-remote_frame)*av.timing.fps/(state.vblanks-remote_blanks) : 0;
                 printf("Continuous drive from hotel to (%.2f,%.2f), %d loads, path travel %d/%d, %.2f FPS, max %d VBlanks\n",x,y,state.city_loads,state.path_distance[0],state.path_distance[1],fps,peak);
                 printf("Wheels in contact at route end: %d\n",state.grounded);
+                if(!strcmp(variant,"city-drive") && getenv("VC_HOTEL_LOD")){
+                    printf("Hotel skyline handoff active on %d timed frames\n",hotel_lod_frames);
+                    if(!hotel_lod_frames)return 1;
+                }
                 if(getenv("VC_CHECK_MOVING_FPS")){
                     if(fps<=0){puts("No timed driving frames");return 1;}
                     printf("Moving frame budget: %.1f ms/frame, target %.1f ms/frame (23 FPS)\n",1000./fps,1000./23);

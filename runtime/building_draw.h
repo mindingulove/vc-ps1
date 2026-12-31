@@ -132,8 +132,33 @@ static void select_skyline_candidates(int x,int y){
         skyline_candidates[skyline_count++]=i;
     }
 }
+static int building_detail_distance(int x0,int y0,int x1,int y1);
+static unsigned skyline_detail_replaced;
+static unsigned char previous_hotel_lod[COUNT(hotel_lods)];
+
+static void select_driving_hotels(unsigned *slots){
+    if(run.on_foot || !run.speed || heavy_frames<6)return;
+    for(int i=0;i<BUILDING_SLOTS;i++){
+        const struct BuildingPage *p=building_pages+i;
+        if(!p->valid || p->placement>=COUNT(hotel_lod_index))continue;
+        unsigned id=hotel_lod_index[p->placement];
+        if(!id || p->shoreline || p->foliage || p->cover_height!=32767)continue;
+        const typeof(hotel_lods[0]) *h=hotel_lods+id;
+        // The skyline has walls only. Keep the original mesh from high views.
+        if(eye_height>(h->base+10)*UNIT || eye_height>=(h->roof-2)*UNIT)continue;
+        int radius=previous_hotel_lod[id]?21:25;
+        if(building_detail_distance(h->x0,h->y0,h->x1,h->y1)>=radius*radius)
+            slots[id]|=1u<<i;
+    }
+}
+
 static void draw_skyline(unsigned missing){
-    if(!missing)suppressed_skyline_pages=0;
+    unsigned hotel_slots[COUNT(hotel_lods)]={0};
+    if(!missing){
+        select_driving_hotels(hotel_slots);
+        memset(previous_hotel_lod,0,sizeof(previous_hotel_lod));
+        skyline_detail_replaced=suppressed_skyline_pages=0;
+    }
     if(!missing && visible_bounds(-153*UNIT,838*UNIT,-11*UNIT,981*UNIT,320*UNIT)){
         MATRIX view=building_view(-100*UNIT,904*UNIT,0);
         configure_view(&view);
@@ -198,7 +223,8 @@ static void draw_skyline(unsigned missing){
            ((resident&8) && owner==(unsigned)landmarks[3].placement))continue;
         int close=abs(across)<=(b->width+32)*4096 && abs(along)<=(b->depth+32)*4096;
         if(missing && !close)continue;
-        if(close){
+        unsigned hotel=owner<COUNT(hotel_lod_index)?hotel_lod_index[owner]:0;
+        if(close && !hotel_slots[hotel]){
             unsigned loaded=0,parts=0,slots=0;
             if(owner==0x7fff)continue;
             for(unsigned slot=0;slot<BUILDING_SLOTS;slot++){
@@ -226,6 +252,7 @@ static void draw_skyline(unsigned missing){
         int row=(sprite>>2)&7;
         unsigned clut=skyline_cluts[sprite>>5][row];
         int bucket=FIRST_BUCKET+bound(ahead,0,RANGE)/4;
+        int before=used;
         for(int j=0;j<2;j++){
             if(j?abs(along)<=b->depth*4096:abs(across)<=b->width*4096)continue;
             const struct Screen *a=points+j,*b1=a+1,*d=a+3,*e=d+1;
@@ -260,6 +287,15 @@ static void draw_skyline(unsigned missing){
             addPrim(depth_tag(bucket),q);
             occupied|=1u<<((bucket-FIRST_BUCKET)/4);
         }
+        if(hotel_slots[hotel] && used>before){
+            skyline_detail_replaced|=hotel_slots[hotel];
+            previous_hotel_lod[hotel]=1;
+        }
+    }
+    // A truncated pass might have emitted only one wing of a hotel.
+    if(!missing && used+2>=limit){
+        skyline_detail_replaced=0;
+        memset(previous_hotel_lod,0,sizeof(previous_hotel_lod));
     }
     packet_limit=saved_limit;
     for(unsigned j=0;occupied;j++,occupied>>=1){
@@ -346,7 +382,7 @@ static void draw_buildings(void){
     int moving_under_load=!run.on_foot && run.speed && heavy_frames>=6;
     for(int i=0;i<BUILDING_SLOTS;i++){
         struct BuildingPage *p=building_pages+i;
-        if(!p->valid || (resident_landmarks&p->landmark))continue;
+        if(!p->valid || (skyline_detail_replaced&(1u<<i)) || (resident_landmarks&p->landmark))continue;
         const struct PageRef *r=&p->ref;
         if(!visible_bounds(r->x0*64,r->y0*64,r->x1*64,r->y1*64,128*64))continue;
         int distance=building_detail_distance(r->x0,r->y0,r->x1,r->y1);

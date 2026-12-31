@@ -17,10 +17,10 @@ from skyline_footprints import RoadCrossings
 world = Path(__file__).resolve().parents[1] / "build/world"
 out = world.parent / "disc"
 names = json.loads((world / "near-building.json").read_text())
-ids = list(map(int, (world / "building-view-ids.txt").read_text().split()))
+placement_ids = list(map(int, (world / "building-view-ids.txt").read_text().split()))
 views = np.memmap(world / "building-views.raw", mode="r",
                   dtype=[("box", "<f4", (8, 3)), ("rgba", "u1", (5, 32, 32, 4))])
-assert len(views) == len(ids)
+assert len(views) == len(placement_ids)
 # Keep both street and rear elevations of these adjoining Ocean Drive hotels.
 hotel_names = ("xod_macalpin_dy", "od_tides3_dy", "deco_buildkb09", "od_colony_dy")
 hotel_boxes = []
@@ -30,7 +30,7 @@ records = []
 regions = []
 models = {}
 crossings = RoadCrossings(world, names)
-for placement, view in zip(ids, views):
+for placement, view in zip(placement_ids, views):
     name = names[placement][0].lower()
     if name in {"od_bighotel_dy","buildingsite2","buildingground40","buildingground50","bldngst2mesh"}:continue  # Resident mesh retains the hotel wings and roof.
     if name.startswith("od_dirty"):continue  # Separate translucent grime overlay.
@@ -196,8 +196,8 @@ with (out/"construction_lod.h").open("w") as f:
     print("static const struct Point site_points[]={",file=f)
     for x,y,z in site_points:print("{%d,%d,%d,0},"%(x,y,z),file=f)
     print("};\nstatic const struct Face site_faces[]={",file=f)
-    for ids,uv,index in site_faces:
-        print("{{%s},{%s},46,%d}," % (",".join(map(str,ids)),",".join(map(str,uv)),index),file=f)
+    for face_ids,uv,index in site_faces:
+        print("{{%s},{%s},46,%d}," % (",".join(map(str,face_ids)),",".join(map(str,uv)),index),file=f)
     print("};\nstatic const unsigned short site_sprites[]={"+",".join(map(str,site_textures.values()))+"};",file=f)
     print("static const struct Mesh site_lod={site_points,site_faces,COUNT(site_points),COUNT(site_faces)};",file=f)
 assert len(hotel_boxes)==len(hotel_names)
@@ -217,8 +217,32 @@ for bottom in sorted(set(ys)):
     strip = records[bisect_left(ys, bottom):bisect_right(ys, bottom + width)]
     xs = sorted(record[0] for record in strip)
     capacity = max(capacity, max(bisect_right(xs, x + width) - i for i, x in enumerate(xs)))
+# Only promote a skyline to driving LOD for a complete street-side hotel.
+# Keep open roads, courtyards crossed by a road, and ground placements detailed.
+owners = {r[7] | r[9] << 7 for r in records}
+hotel_bounds = {}
+for placement, view in zip(placement_ids, views):
+    name, count = names[placement]
+    if (placement not in owners or count < 128 or not name.endswith("_dy")
+            or not name.startswith(("od_", "odn_", "xod_"))):
+        continue
+    box = view["box"]
+    if crossings.crosses(box):
+        continue
+    low = np.floor(box.min(axis=0)).astype(int)
+    high = np.ceil(box.max(axis=0)).astype(int)
+    hotel_bounds[placement] = (low[0], low[1], high[0], high[1], low[2], high[2])
+assert len(hotel_bounds) <= 255
 with (out / "skyline.h").open("w") as f:
     print(f"enum {{ SKYLINE_RANGE={skyline_range}, VIS_CELL={visibility_cell}, SKYLINE_CAPACITY={capacity} }};", file=f)
+    print("static const unsigned char hotel_lod_index[]={0,",file=f)
+    for index, owner in enumerate(hotel_bounds, 1):
+        print(f"[{owner}]={index},",file=f)
+    print("};",file=f)
+    print("static const struct {short x0,y0,x1,y1,base,roof;} hotel_lods[]={{0},",file=f)
+    for bounds in hotel_bounds.values():
+        print("{"+",".join(map(str,bounds))+"},",file=f)
+    print("};",file=f)
     print("static const struct Point ocean_hotels[][8]={",file=f)
     for box in hotel_boxes:
         assert np.abs(box).max()<32768
