@@ -12,6 +12,7 @@ replay() {
     DYLD_LIBRARY_PATH="$PWD/.deps" "$out/test_disc" "$PWD/$out/ocean.cue" "$out/drive.ppm" "$state" "$end" "$(symbol body_points)" "$(symbol car_points)" "$(symbol dentable)" "$count"
 }
 export VC_RACE_POINT=$(symbol race_point) VC_RACE_INDEX=$(symbol race_index) VC_RACE_GATES=$(symbol race_points)
+export VC_CLOCK=$(symbol minute_of_day) VC_PACKET_LIMIT=$(symbol packet_limit)
 export VC_MOVIE_QUEUE=$(symbol movie_queue)
 export VC_ENGINE=$(symbol engine_hp)
 export VC_MOTOR_VOICES=$(symbol motor_voice.playing)
@@ -27,7 +28,7 @@ export VC_CAR_VIEW=$(symbol car_view) VC_CHASSIS=$(symbol chassis_height) VC_SUS
 export VC_SETTLED_X=$(symbol settled_x) VC_SETTLED_Y=$(symbol settled_y)
 export VC_NOPOLICE=$(symbol police_disabled)
 export VC_ARRIVAL_BUFFERED=$(symbol arrival_buffered) VC_COMMAND_ARENA=$(symbol command_arena)
-for approach in patrol-pass patrol-ocean153 ambulance-ocean153 street-casualties ocean-grass94 ocean-lines15 ocean-lines83 ocean-lines83-reverse tides-approach42 pillar724 brown332 brown328 hospital-east hospital-west green166 green166-side quay988 jetty916 bridge775 pier938 skyline907 road-edge351 road-edge355 road-edge355-side verge475 truck-queue sidewalk344 alley-sidewall drive1086 pool-ramp769 lake-ramp1157 alley-jump736 median-traffic155 median-traffic284 alley382 alley356 alley-599 median-255 lane-294 grass-tyres grass-release grass-release-damaged grass887 bridge684 bridge-return club-approach ramp-drive hotel-wall-release highway-drive highway2363 north-stream-drive north2234 north2302 blue1956 stream2014 lod2559 bank2573 ramp2141 side1492 hotel1650 wall1664 club1184 alley1246 court1270 walk1304 canal994 canal999 sand-drive median-cross median306-ne median306-sw palm42-hit palm42-pass palm42-view packer-jump packer-moving walking-detail pull-driver pull-ped bridge-foot815 bridge-drive817 hospital-stairs station-stairs station-east-stairs station-wall-jump bumper-entry convertible-driver bridge-rail river573 river629 run-jump foliage-view arrival-fallback traffic-close starlite-curb starlite-approach bridge920 facade294 facade430 median242 median100 dock929 dock1040 wall1823 handbrake-wheels j-turn-left j-turn-right reverse-lock radar-compass gunshot-flee gunshot-death chase-orbit oncoming-contact wash435 street983 bridge636 low-turn moderate-turn tall-turn mule-turn-left pony-turn moonbeam-turn rumpo-turn burrito-turn grass-turn371 mall-sign374 mall-sidewalk374 washington-turn mule-speed infernus-speed patrol-view patrol-response patrol-contact ambulance-view ambulance-approach police-audio ambulance-audio wheel-loss wheel-scrape roster-dent aim-target weapon-aim street-583 sidewalk-311 dense-cell cell-return xa-drive-fx radio-road-boundary corner702 corner702-views radio-arrival xa-radio traffic-controls analog-skid power-corner-fwd power-corner-rwd power-corner-infernus power-corner-awd wheel-view ocean-sidewalk sidewalk-431 sidewalk-342 sidewalk-308 right left slow camera hotel north-palm south-palm palm-camera south-camera map stream north-wall player animation library night-drive city-drive city-curb beach storefront macalpin taxi title-idle mission-card movie-inspection campaign-brawl campaign-lawyer campaign-cortez street-races safehouse street-contact ped-light ped-heavy ped-hood combat bridge bridge-crossing ped-clearance reverse-lamps damage-effects road726 traffic-signal dakota districts site832 street33 median305 median308 sand119 shore319 tower697 airportbridge neon-ocean-day neon-ocean-night star-mid-west star-mid-east docks-mid roosevelt-mid star831 star807 star800 star794 lot299 lot335 ocean442 store426 girdbridge golfwood roosevelt dockspan golfnorth golfped golfisle northspan beachlink washapproach street-downtown street-airport street-vicepoint street-havana street-starfish street-viceport street-washington; do
+for approach in patrol-pass patrol-ocean153 ambulance-ocean153 street-casualties frontage-orbit749 ocean-grass94 ocean-lines15 ocean-lines83 ocean-lines83-reverse tides-approach42 pillar724 brown332 brown328 hospital-east hospital-west green166 green166-side quay988 jetty916 bridge775 pier938 skyline907 road-edge351 road-edge355 road-edge355-side verge475 truck-queue sidewalk344 alley-sidewall drive1086 pool-ramp769 lake-ramp1157 alley-jump736 median-traffic155 median-traffic284 alley382 alley356 alley-599 median-255 lane-294 grass-tyres grass-release grass-release-damaged grass887 bridge684 bridge-return club-approach ramp-drive hotel-wall-release highway-drive highway2363 north-stream-drive north2234 north2302 blue1956 stream2014 lod2559 bank2573 ramp2141 side1492 hotel1650 wall1664 club1184 alley1246 court1270 walk1304 canal994 canal999 sand-drive median-cross median306-ne median306-sw palm42-hit palm42-pass palm42-view packer-jump packer-moving walking-detail pull-driver pull-ped bridge-foot815 bridge-drive817 hospital-stairs station-stairs station-east-stairs station-wall-jump bumper-entry convertible-driver bridge-rail river573 river629 run-jump foliage-view arrival-fallback traffic-close starlite-curb starlite-approach bridge920 facade294 facade430 median242 median100 dock929 dock1040 wall1823 handbrake-wheels j-turn-left j-turn-right reverse-lock radar-compass gunshot-flee gunshot-death chase-orbit oncoming-contact wash435 street983 bridge636 low-turn moderate-turn tall-turn mule-turn-left pony-turn moonbeam-turn rumpo-turn burrito-turn grass-turn371 mall-sign374 mall-sidewalk374 washington-turn mule-speed infernus-speed patrol-view patrol-response patrol-contact ambulance-view ambulance-approach police-audio ambulance-audio wheel-loss wheel-scrape roster-dent aim-target weapon-aim street-583 sidewalk-311 dense-cell cell-return xa-drive-fx radio-road-boundary corner702 corner702-views radio-arrival xa-radio traffic-controls analog-skid power-corner-fwd power-corner-rwd power-corner-infernus power-corner-awd wheel-view ocean-sidewalk sidewalk-431 sidewalk-342 sidewalk-308 right left slow camera hotel north-palm south-palm palm-camera south-camera map stream north-wall player animation library night-drive city-drive city-curb beach storefront macalpin taxi title-idle mission-card movie-inspection campaign-brawl campaign-lawyer campaign-cortez street-races safehouse street-contact ped-light ped-heavy ped-hood combat bridge bridge-crossing ped-clearance reverse-lamps damage-effects road726 traffic-signal dakota districts site832 street33 median305 median308 sand119 shore319 tower697 airportbridge neon-ocean-day neon-ocean-night star-mid-west star-mid-east docks-mid roosevelt-mid star831 star807 star800 star794 lot299 lot335 ocean442 store426 girdbridge golfwood roosevelt dockspan golfnorth golfped golfisle northspan beachlink washapproach street-downtown street-airport street-vicepoint street-havana street-starfish street-viceport street-washington; do
     VC_CURB_TEST="$approach" replay > "$out/curb-$approach.log" 2>&1
     tail -1 "$out/curb-$approach.log"
 done
@@ -43,6 +44,14 @@ out=Path(sys.argv[1])
 # The same open street must remain visible on both sides of the LOD transition.
 def pixels(scene):
     return (out/(scene+'.ppm')).read_bytes().split(b'\n',3)[3]
+
+# During both camera turns the hotel fills this strip below the HUD.
+for turn in range(2):
+    for heading in (2944,3200,3584):
+        image=pixels(f'orbit749-{turn}-{heading}')
+        exposed=sum(b>r+18 and b>g+23 for y in range(59,73) for x in range(223,277)
+                    for k in [3*(320*y+x)] for r,g,b in [image[k:k+3]])
+        assert exposed<50, f'Facade disappeared on camera turn {turn+1} at heading {heading}: {exposed} sky pixels'
 
 # The next shoreline placement starts inside the resident corridor.
 lawn=pixels('ocean-grass94')
@@ -77,9 +86,11 @@ center=sum(any(r-b>45 and g-b>28 for x in range(140,170) for r,g,b in [road_pixe
            for y in range(60,105))
 assert center>=38, f'Starting block centerline visible on only {center} scanlines'
 rgb=pixels('tides-approach42')
-dark=sum(max(rgb[k:k+3])<55 for y in range(82,95) for x in range(135,156)
-         for k in [3*(320*y+x)])
-assert dark<33, f'Tides entrance trim projects across the facade ({dark} dark pixels)'
+# Count adjacent dark pixels. One-pixel vertical trim can shift with the
+# subpixel camera position. The broken LOD covers the entrance in a dark slab.
+dark_pairs=sum(max(rgb[k:k+6])<55 for y in range(82,95) for x in range(135,156)
+               for k in [3*(320*y+x)])
+assert dark_pairs<24, f'Tides entrance trim projects across the facade ({dark_pairs} dark pixel pairs)'
 
 # The masonry shaft occupies this rectangle. The adjacent retaining wall
 # used to paint a bright diagonal wedge across the lower right of the pier.

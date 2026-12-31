@@ -1409,6 +1409,7 @@ int main(int argc,char **argv){
             {"quay988",-1043.33,988.50,0,400,320},{"jetty916",-1044.63,915.78,510,0},
             {"bridge775",-1010.91,775.50,2950,500,168},{"pier938",140.56,937.81,2890,-360,168},
             {"skyline907",62.11,907.17,2670,0},
+            {"frontage-orbit749",273.31,749.59,3450,0,-50},
             {"ocean-grass94",62.97,94.03,2180,-1300,100},
             {"ocean-lines15",36.41,15.25,170,0,90},
             {"ocean-lines83",47.52,83.61,0,150,185},{"ocean-lines83-reverse",47.52,83.61,2048,0,185},
@@ -1453,6 +1454,29 @@ int main(int argc,char **argv){
             static int start_blank,previous_blank,peak_blank;
             if(t==60)start_blank=previous_blank=state.vblanks;
             if(t>60){int gap=state.vblanks-previous_blank;if(gap>peak_blank)peak_blank=gap;previous_blank=state.vblanks;}
+            if(!strcmp(variant,"frontage-orbit749")){
+                struct State *live=(struct State *)(ram+address);
+                if(t==5)*(int *)(ram+(strtoul(getenv("VC_ROSTER_REQUEST"),NULL,16)&0x1fffff))=10;
+                *(int *)(ram+(strtoul(getenv("VC_CLOCK"),NULL,16)&0x1fffff))=21*60+24;
+                // Repeat the second turn under draw-command pressure so losing a
+                // submitted facade is observable even on an otherwise quiet street.
+                if(t>=248){
+                    const char *limit=getenv("VC_PACKET_LIMIT");
+                    if(!limit || !*limit)return 2;
+                    *(int *)(ram+(strtoul(limit,NULL,16)&0x1fffff))=2400;
+                }
+                int heading=t<120?1024:(1024+(t-120)*32)&4095;
+                live->orbit_yaw=heading-live->heading;
+                if(t>=120 && (heading==2944 || heading==3200 || heading==3584)){
+                    snprintf(path,sizeof(path),"build/disc/orbit749-%d-%d.ppm",(t-120)/128,heading);
+                    snapshot=path;want_capture=1;
+                }
+                if(t==376){
+                    puts("Completed two night camera orbits at the Ocean Drive intersection");
+                    return !(state.building_pages+state.backdrop);
+                }
+                continue;
+            }
             if(t==115){snprintf(path,sizeof(path),"build/disc/%s.ppm",variant);snapshot=path;want_capture=1;}
             if(!strcmp(variant,"highway-drive") && t>=120){
                 static int samples,supported;

@@ -93,15 +93,20 @@ static int north_frontages_visible(int focus_y){
     return run.stream==NORTH_READY && focus_y>20*UNIT && focus_y<150*UNIT && abs(cam_x)<115*UNIT;
 }
 
-static void draw_skyline(void){
-    if(visible_bounds(-153*UNIT,838*UNIT,-11*UNIT,981*UNIT,320*UNIT)){
+// Normally draw the skyline before detail. If a visible page later runs out
+// of packets, submit only that placement's skyline pieces behind its detail.
+enum {BUILDING_FALLBACK_PACKETS=128};
+static unsigned suppressed_skyline_pages;
+static void draw_skyline(unsigned missing){
+    if(!missing)suppressed_skyline_pages=0;
+    if(!missing && visible_bounds(-153*UNIT,838*UNIT,-11*UNIT,981*UNIT,320*UNIT)){
         MATRIX view=building_view(-100*UNIT,904*UNIT,0);
         configure_view(&view);
         project(site_lod.points,screen,site_lod.points_n);
         draw_mesh_faces(&site_lod,0,0,0,site_lod.faces_n,0);
     }
-    draw_ocean_hotel();
-    for(unsigned i=0;i<COUNT(ocean_hotels);i++){
+    if(!missing)draw_ocean_hotel();
+    for(unsigned i=0;!missing && i<COUNT(ocean_hotels);i++){
         const struct Point *box=ocean_hotels[i];
         if(abs(cam_x-box->x)>200*UNIT || abs(cam_y-box->y)>200*UNIT)continue;
         draw_box_view(box,&world_view,120+i);
@@ -127,11 +132,20 @@ static void draw_skyline(void){
     // Project vertices relative to the camera to fit the GTE short inputs.
     MATRIX m=world_view;m.t[0]=m.t[1]=m.t[2]=0;
     configure_view(&m);
-    for(unsigned i=lo;i<COUNT(skyline) && used+2<packet_limit-650;i++){
+    int saved_limit=packet_limit;
+    if(missing)packet_limit-=COUNT(reset);
+    int limit=missing?packet_limit:packet_limit-650;
+    for(unsigned i=lo;i<COUNT(skyline) && used+2<limit;i++){
         const struct SkylineBuilding *b=skyline+i;
         int dx=b->x-x,dy=b->y-y;
         if(dy>RANGE)break;
         if(abs(dx)>RANGE)continue;
+        unsigned owner=b->owner_low+((unsigned)b->owner_high<<7);
+        if(missing){
+            unsigned slots=missing;
+            while(slots && building_pages[__builtin_ctz(slots)].placement!=owner)slots&=slots-1;
+            if(!slots)continue;
+        }
         int ahead=(dx*cam_s+dy*cam_c)>>12,side=(dx*cam_c-dy*cam_s)>>12;
         int radius=b->width+b->depth;
         if(ahead+radius<1 || ahead>RANGE || abs(side)>ahead+2*radius)continue;
@@ -146,19 +160,22 @@ static void draw_skyline(void){
         // beside the road can still show one wall as its centre passes us.
         // An eight-texel skyline face can span a whole block. Switch to
         // the streamed frontage before its bounding box reaches the street.
-        unsigned owner=b->owner_low+((unsigned)b->owner_high<<7);
         // The coarse box can project outside a recessed resident facade.
         if(((resident&2) && owner==(unsigned)landmarks[1].placement) ||
            ((resident&4) && owner==(unsigned)landmarks[2].placement) ||
            ((resident&8) && owner==(unsigned)landmarks[3].placement))continue;
-        if(abs(across)<=(b->width+32)*4096 && abs(along)<=(b->depth+32)*4096){
-            unsigned loaded=0,parts=0;
+        int close=abs(across)<=(b->width+32)*4096 && abs(along)<=(b->depth+32)*4096;
+        if(missing && !close)continue;
+        if(close){
+            unsigned loaded=0,parts=0,slots=0;
             if(owner==0x7fff)continue;
             for(unsigned slot=0;slot<BUILDING_SLOTS;slot++){
                 const struct BuildingPage *page=building_pages+slot;
-                if(page->valid && page->placement==owner){loaded++;parts=page->parts;}
+                if(page->valid && page->placement==owner){loaded++;parts=page->parts;slots|=1u<<slot;}
             }
-            if(parts && loaded==parts)continue;
+            int complete=parts && loaded==parts;
+            if(!missing && complete)suppressed_skyline_pages|=slots;
+            if(complete != (missing!=0))continue;
         }
         int ax=cx+u*ux+v*vx,ay=cy+u*uy+v*vy;
         int bx=ax-2*v*vx,by=ay-2*v*vy,ex=ax-2*u*ux,ey=ay-2*u*uy;
@@ -212,10 +229,14 @@ static void draw_skyline(void){
             occupied|=1u<<((bucket-FIRST_BUCKET)/4);
         }
     }
+    packet_limit=saved_limit;
     for(unsigned j=0;occupied;j++,occupied>>=1){
         if(!(occupied&1))continue;
-        setlen(reset+j,1);reset[j].code[0]=0xe2000000;
-        addPrim(depth_tag(FIRST_BUCKET+4*j),reset+j);
+        // Separate packet for a second reset in the same bucket: an OT node
+        // may only be linked once during a frame.
+        DR_TWIN *cmd=missing?(DR_TWIN *)(packets+used++):reset+j;
+        setlen(cmd,1);cmd->code[0]=0xe2000000;
+        addPrim(depth_tag(FIRST_BUCKET+4*j),cmd);
     }
 }
 static int building_detail_distance(int x0,int y0,int x1,int y1){
@@ -365,13 +386,16 @@ static void draw_buildings(void){
     }
     run.near_building_slots=draw_mask[0];
     run.far_building_slots=draw_mask[1];
+    unsigned missing=0;
     int full_limit=packet_limit;
     for(int pass=0;pass<2;pass++){
         // Charge distant buildings for the triangles actually submitted.
         // Most faces of a large page can be outside this camera view.
-        if(pass)packet_limit=full_limit-650;
-        for(int i=0;i<BUILDING_SLOTS && used<packet_limit;i++){
+        // Reserve space for complete silhouettes when a detailed page is cut short.
+        packet_limit=full_limit-(pass?650:(suppressed_skyline_pages?BUILDING_FALLBACK_PACKETS:0));
+        for(int i=0;i<BUILDING_SLOTS;i++){
             if(!(draw_mask[pass]&(1u<<i)))continue;
+            if(used>=packet_limit){missing|=1u<<i;continue;}
             struct BuildingPage *p=building_pages+i;
             const struct PageRef *r=&p->ref;
             int model=pass && p->lod.faces_n;
@@ -393,9 +417,12 @@ static void draw_buildings(void){
             }else render_world_mesh(&p->mesh,&m,p->bounds,COUNT(p->bounds),0,p,
                                     coarse_mask&(1u<<i));
             building_floor_z=-32768;
+            if(used>=packet_limit)missing|=1u<<i;
             if(pass)run.backdrop++;else run.building_pages++;
         }
     }
     packet_limit=full_limit;
+    missing&=suppressed_skyline_pages;
+    if(missing)draw_skyline(missing);
     far_building_texture=0;
 }

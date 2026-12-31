@@ -1651,12 +1651,8 @@ static void draw_close_palms(int x,int y){
     }
 }
 #include "building_draw.h"
-static int draw_city_ground(int px,int py){
-    int drawn=0;
+static void draw_city_backdrop(int px,int py){
     update_view_planes();
-    // Submit resident facades before streamed detail can exhaust the packet
-    // arena. The ordering table still paints detailed meshes over them.
-    draw_skyline();
     const struct CityCell *local=cell_at(px>>12,py>>12);
     near_paved_ground=near_bridge_deck=0;
     if(local){
@@ -1669,7 +1665,12 @@ static int draw_city_ground(int px,int py){
         }
     }
     diag_step(24,"HORIZON");
+    draw_skyline(0);
     distant_land(px,py);
+    configure_view(&world_view);
+}
+static int draw_city_ground(int px,int py){
+    int drawn=0;
     diag_step(25,"CELLS");
     int corridor=detailed(px,py) && py> -34*UNIT && py<123*UNIT;
     for(int i=0;i<9;i++){
@@ -1770,6 +1771,7 @@ static void prepare_parked_ground(int px,int py){
         int limit=packet_limit;
         // Leave foreground space for a full car, traffic and nearby facades.
         packet_limit=limit/2;
+        draw_city_backdrop(px,py);
         ground_cells=draw_city_ground(px,py);
         oversized=(used==packet_limit);
         packet_limit=limit;
@@ -1801,12 +1803,13 @@ static void prepare_parked_ground(int px,int py){
     configure_view(&world_view);
 }
 
-static void city_render(int px,int py){
+static void city_render(int px,int py,int frame_limit){
     if(!ground_prepared)ground_cells=draw_city_ground(px,py);
     draw_water();
     if(ground_prepared<2){
         draw_bridge_rails();
         diag_step(26,"FACADES");
+        packet_limit=frame_limit;
         draw_buildings();
     }
     diag_step(28,"PROPS");
@@ -2088,6 +2091,13 @@ int main(void) {
             used=0;
             view(0);
             prepare_parked_ground(run.on_foot?run.player_x:run.x,focus_y);
+            int frame_limit=packet_limit;
+            if(!ground_prepared){
+                // Submit the distant ground and street silhouettes before traffic
+                // can consume the frame's packets during a camera turn.
+                draw_city_backdrop(run.on_foot?run.player_x:run.x,focus_y);
+            }
+            if(ground_prepared<2 && suppressed_skyline_pages)packet_limit=frame_limit-BUILDING_FALLBACK_PACKETS;
             street_fx(buttons);
             if(!run.on_foot || (abs(run.player_x-run.x)<16*UNIT && abs(run.player_y-run.y)<16*UNIT)){
                 int light=street_shade;
@@ -2102,7 +2112,7 @@ int main(void) {
             if(ground_prepared<2)draw_resident_landmarks(run.on_foot?run.player_x:run.x,focus_y);
             drive_checkpoint(17);
             draw_close_palms(run.on_foot?run.player_x:run.x,focus_y);
-            configure_view(&world_view);city_render(run.on_foot?run.player_x:run.x,focus_y);
+            configure_view(&world_view);city_render(run.on_foot?run.player_x:run.x,focus_y,frame_limit);
             {
                 int pole_range=(lower_detail || detailed(run.on_foot?run.player_x:run.x,focus_y)?24:48)*UNIT;
                 for(unsigned j=0;j<nearby_post_count;j++){
