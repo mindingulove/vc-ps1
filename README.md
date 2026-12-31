@@ -10,13 +10,13 @@ Install Xcode Command Line Tools, Homebrew, and Blender (tested with Blender 5.2
 brew install uv ffmpeg cmake llvm lld
 ```
 
-From this repository, pass the game folder containing `models/gta3.img`, `data`, `anim`, and `Audio`:
+From the repository root, run the [build script](runtime/build_from_game.sh). Replace the example path with your classic Windows game folder. It should contain `models/gta3.img`, `models/gta3.dir`, `data`, `anim`, and `Audio`.
 
 ```sh
 sh runtime/build_from_game.sh "/path/to/Grand Theft Auto Vice City"
 ```
 
-This command includes the whole-city map import. It reads every placement file listed in the PC game's `data/default.dat` and `data/gta_vc.dat`, creates `build/world/Vice City.blend`, and packs the citywide exterior streets into the PS1 disc. The Blender scene also retains the interior, night, and distance-model collections.
+**The default build imports the whole Vice City map.** Free Roam starts on Ocean Drive, and exterior streets stream from disc as you drive across districts. The [map importer](world/import_map.py) reads every placement file listed in `data/default.dat` and `data/gta_vc.dat`. You can inspect all placements, including interior, night, and distance-model collections, in `build/world/Vice City.blend`.
 
 The first build needs internet access for pinned DragonFF, Meshoptimizer, mkpsxiso, PSn00bSDK and Python dependencies. Allow several GB for local build files. Set `BLENDER` if Blender lives outside `/Applications/Blender.app`. The command imports the PC game, generates the Blender scenes, builds the PS1 executable, packs the disc, and checks the packaged files. Output is under `build/disc/`.
 
@@ -89,6 +89,13 @@ The clock advances one game minute per real second. Hold Select and tap L2 to ad
 The actor bank contains the registered vehicle and pedestrian assets, shared wheels and additional character/cutscene assets. The northern block displays a parked Taxi and Sentinel and two pedestrians walking short sidewalk routes. The parked cars use rectangular contact bounds. Elsewhere on exterior streets, cars and pedestrians follow the retail route graph. The opening mission routes use imported script data. The build imports the original main.scm and indexes all 97 mission blocks, including vehicle jobs and races. Later missions still need executable PS1 gameplay logic.
 
 ## Whole city
+
+To check map coverage after a build, run this query from the repository root. The verified classic PC import contained **9,114 object placements across 29 placement files with objects**.
+
+```sh
+sqlite3 -header -column -readonly build/world/vice-city.db \
+  'SELECT district, COUNT(*) AS placements FROM placements GROUP BY district ORDER BY district;'
+```
 
 The authoring scene is `build/world/Vice City.blend`. District collections contain the original placements, shared model meshes and packed preview textures up to 128 pixels per edge. Daytime exteriors are visible on open. Enable the interior, night and distance-model collections to inspect those placements. The source database retains the original texture dictionaries and collision records.
 
