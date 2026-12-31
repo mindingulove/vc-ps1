@@ -2627,18 +2627,35 @@ int main(int argc,char **argv){
             continue;
         }
         if(variant && (!strcmp(variant,"combat") || !strcmp(variant,"gunshot-flee") || !strcmp(variant,"gunshot-death") || !strcmp(variant,"aim-target") || !strcmp(variant,"weapon-aim") || !strcmp(variant,"dakota") || !strcmp(variant,"ped-hood") || !strcmp(variant,"ped-heavy") || !strcmp(variant,"ped-light") || !strcmp(variant,"traffic-signal") || !strcmp(variant,"bridge") || !strcmp(variant,"street-contact") || !strcmp(variant,"macalpin") || !strcmp(variant,"taxi") || !strcmp(variant,"city-drive") || !strcmp(variant,"city-curb") || !strcmp(variant,"beach") || !strcmp(variant,"storefront"))){
-            static int point,remote_frame,remote_blanks,peak,previous,first_loads;
+            static int point,remote_frame,remote_blanks,peak,previous,first_loads,previous_loads;
+            static int timed_frames[2],timed_vblanks[2];
             static const int waypoints[][2]={{55,110},{65,150},{71,181},{76,219},{78,248},{80,276},{86,305},{93,324}};
             double x=state.x/64.,y=state.y/64.;
             while(point<7 && y>=waypoints[point][1]-4)point++;
             if(y>=140 && !remote_frame){remote_frame=state.frames;remote_blanks=state.vblanks;first_loads=state.city_loads;}
-            if(remote_frame && state.vblanks-previous>peak)peak=state.vblanks-previous;
+            if(remote_frame && state.frames>remote_frame){
+                int elapsed=state.vblanks-previous;
+                int loaded=state.city_loads!=previous_loads;
+                timed_frames[loaded]++;
+                timed_vblanks[loaded]+=elapsed;
+                if(elapsed>peak)peak=elapsed;
+            }
+            previous_loads=state.city_loads;
             previous=state.vblanks;
             if(state.frames%100==0)printf("City drive frame %d at %.1f %.1f loaded %d drawn %d paths %x speed %d contact %d hits %d\n",state.frames,x,y,state.city_loads,state.city_drawn,state.path_moves,state.speed,state.solid_kind,state.hits);
             if(state.frames==240){snapshot="build/disc/city-street.ppm";want_capture=1;}
             if(y>=320 || state.frames>800){
-                printf("Continuous drive from hotel to (%.2f,%.2f), %d loads, path travel %d/%d, %.2f FPS, max %d VBlanks\n",x,y,state.city_loads,state.path_distance[0],state.path_distance[1],(state.frames-remote_frame)*av.timing.fps/(state.vblanks-remote_blanks),peak);
+                double fps=remote_frame && state.vblanks>remote_blanks ? (state.frames-remote_frame)*av.timing.fps/(state.vblanks-remote_blanks) : 0;
+                printf("Continuous drive from hotel to (%.2f,%.2f), %d loads, path travel %d/%d, %.2f FPS, max %d VBlanks\n",x,y,state.city_loads,state.path_distance[0],state.path_distance[1],fps,peak);
                 printf("Wheels in contact at route end: %d\n",state.grounded);
+                if(getenv("VC_CHECK_MOVING_FPS")){
+                    if(fps<=0){puts("No timed driving frames");return 1;}
+                    printf("Moving frame budget: %.1f ms/frame, target %.1f ms/frame (23 FPS)\n",1000./fps,1000./23);
+                    for(int loaded=0;loaded<=1;loaded++)if(timed_frames[loaded])
+                        printf("Frames %s a city cell load completion: %d at %.1f ms/frame\n",
+                               loaded?"with":"without",timed_frames[loaded],1000.*timed_vblanks[loaded]/(timed_frames[loaded]*av.timing.fps));
+                    if(fps<23)return 1;
+                }
                 return !(y>=320 && state.city_loads>first_loads && state.city_drawn && state.grounded==4 && (state.path_moves&5)==5);
             }
             double target_x=waypoints[point][0], target_y=waypoints[point][1];

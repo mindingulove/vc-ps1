@@ -196,6 +196,10 @@ python3 runtime/check_imports.py
 uv run --script runtime/check_transmission.py
 ```
 
+Run `sh runtime/verify.sh moving-fps` to hold throttle through the hotel route. It measures rendered frames from local Y 140 m to 320 m, reports frame times with and without a city cell load completion, and fails below 23 FPS (43.5 ms per frame). A CD read may still be in progress across several frames.
+
+The retail PS1 has 2 MiB of main RAM, 1 KiB of CPU scratchpad and 1 MiB of VRAM. The renderer keeps temporary visibility masks in scratchpad and GPU command packets in DMA-accessible main RAM. The skyline packer sizes the candidate list from the densest square of placements in the imported map. [PS1 memory map](https://psx-spx.consoledev.net/memorymap/)
+
 ### PS1 hardware reports
 
 When a frame stops advancing, leave the console on for 20 seconds. Photograph the entire report before pressing Reset. If gameplay still accepts input, hold Start + Select + L1 + R1 for about two seconds to request a report. Requesting a report stops the game until reset. If the report never appears, photograph the last visible label and note whether sound continues.

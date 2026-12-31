@@ -142,9 +142,16 @@ with (out / "city_lights.h").open("w") as header:
     def line(s):
         print(s, file=header)
 
-    line("static const struct CityLamp {short x,y,z;unsigned char r,g,b,mode,range,radius;unsigned short post;} city_lamps[]={")
+    styles = sorted({lamp[3:-1] for lamp in placements})
+    style_index = {style: i for i, style in enumerate(styles)}
+    assert len(styles) <= 65536
+    line("static const struct LampStyle {unsigned char r,g,b,mode,range,radius;} lamp_styles[]={")
+    for style in styles:
+        line(row(style) + ",")
+    line("};")
+    line("static const struct CityLamp {short x,y,z;unsigned short post,style;} city_lamps[]={")
     for lamp in sorted(placements):
-        line(row(lamp) + ",")
+        line(row((*lamp[:3], lamp[-1], style_index[lamp[3:-1]])) + ",")
     line("};")
     signals = []
     fixtures=[("lamppost1",0),("lamppost2",0),("lamppost3",0),("mlamppost",0),("mtraffic1",428),("mtraffic2",394)]

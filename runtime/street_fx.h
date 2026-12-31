@@ -276,16 +276,17 @@ static void street_fx(int buttons){
         int x=l->x*16-cam_x,y=l->y*16-cam_y;
         if(x>128*UNIT)break;
         if(l->post<COUNT(posts) && (fallen_posts[l->post>>3]&(1<<(l->post&7))))continue;
-        if(abs(x)>l->range*UNIT || abs(y)>l->range*UNIT || (l->mode==1 && !night))continue;
-        if(l->mode>=4 && l->mode<=6 && (now&(16<<(l->mode-4))))continue;
+        const struct LampStyle *style=lamp_styles+l->style;
+        if(abs(x)>style->range*UNIT || abs(y)>style->range*UNIT || (style->mode==1 && !night))continue;
+        if(style->mode>=4 && style->mode<=6 && (now&(16<<(style->mode-4))))continue;
         if(night && abs(x)<18*UNIT && abs(y)<18*UNIT && illuminated<44){
             int wx=l->x*16,wy=l->y*16;
             struct GroundSample floor=surface_at(wx,wy);
             if(floor.kind && l->z>floor.height+UNIT && l->z<floor.height+14*UNIT)
-                light_patch(wx,wy,floor.height,0,4096,250,250,250,l->r/4,l->g/4,l->b/4);
+                light_patch(wx,wy,floor.height,0,4096,250,250,250,style->r/4,style->g/4,style->b/4);
         }
         run.lamps_visible+=fx_draw((struct Point){x,y,l->z-eye_height,0},
-            l->radius,l->r/2,l->g/2,l->b/2);
+            style->radius,style->r/2,style->g/2,style->b/2);
     }
     configure_view(&world_view);
 }

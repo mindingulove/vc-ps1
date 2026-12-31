@@ -111,8 +111,10 @@ static inline uint32_t *depth_tag(int bucket){
 static inline void submit_textured(struct Packet *packet,int bucket,uint32_t window){
     uint32_t *dma=packet->window.code;
     packet->triangle.tag=window;
-    *dma=(8u<<24)|getaddr(depth_tag(bucket));
-    setaddr(depth_tag(bucket),dma);
+    uint32_t *head=depth_tag(bucket);
+    // Ordering table entries are zero-length GPU links initialized by ClearOTagR.
+    *dma=(8u<<24)|*head;
+    *head=(uintptr_t)dma&0xffffff;
 }
 _Static_assert(sizeof(POLY_FT3)==8*sizeof(uint32_t),"FT3 packet layout");
 _Static_assert(__builtin_offsetof(struct Packet,triangle)==__builtin_offsetof(struct Packet,window.code)+4,"contiguous commands");
@@ -123,7 +125,7 @@ static unsigned char hud_packets[4096] __attribute__((aligned(4)));
 static DR_TWIN hud_window;
 static int support_floor_face,support_ceiling,support_depth,vehicle_floor_bucket;
 static int terrain_floor_x,terrain_floor_y,testing_terrain_floor;
-enum { TARGET_VBLANKS=2 }; // NTSC 60 Hz, 30 rendered frames per second.
+enum { TARGET_DRIVE_FPS=23 };
 static int lower_detail,frame_pressure,heavy_frames;
 static int roster_drawing,traffic_mesh,rigid_actor,used,far_building_texture,active_building_slot,packet_limit=COUNT(packets);
 extern void setup_lens(int distance, int center_x, int center_y);
@@ -1005,7 +1007,7 @@ static struct Corner edge_crossing(struct Corner a,struct Corner b) {
 // The car body occupies a contiguous packet span. Keep its first and last
 // command in each depth bucket so the next frame can splice in fresh scenery.
 struct BodyBucket {short head,tail;};
-static struct BodyBucket body_buckets[NEAR_BUCKETS];
+static struct BodyBucket body_buckets[128];
 static int body_low,body_high;
 // NCLIP computes the signed screen area from three packed GTE coordinates.
 static inline int screen_area(const struct Screen *a,const struct Screen *b,const struct Screen *c){
@@ -1073,12 +1075,17 @@ static struct WheelPose rolling;
 static int ambient_travel[4];
 
 // CPU-only workspace. GPU packets and CD/SPU DMA buffers stay in main RAM.
-union RenderScratch {
-    MATRIX wheel_matrix;
-    struct Screen corners[8];
+enum { MAX_CULL_GROUPS=CITY_MAX_GROUPS>48?CITY_MAX_GROUPS:48 };
+struct RenderScratch {
+    union {
+        MATRIX wheel_matrix;
+        struct Screen corners[8];
+    };
+    unsigned char group_visible[MAX_CULL_GROUPS];
+    unsigned char group_lod[MAX_CULL_GROUPS];
 };
-_Static_assert(sizeof(union RenderScratch)<=1024,"PS1 scratchpad capacity");
-#define RENDER_SCRATCH ((union RenderScratch *)0x1f800000u)
+_Static_assert(sizeof(struct RenderScratch)<=1024,"PS1 scratchpad capacity");
+#define RENDER_SCRATCH ((struct RenderScratch *)0x1f800000u)
 
 static int projected_depth_safe(const struct Screen *points,int count,int near){
     for(int i=0;i<count;i++){
@@ -1250,10 +1257,11 @@ static int draw_cached_body(int chase){
         if(abs(corners[i].x-previous[i].x)>2 || abs(corners[i].y-previous[i].y)>2 ||
            abs(corners[i].depth-previous[i].depth)>4)reuse=0;
     }
-    if(z1+16>=4*NEAR_BUCKETS)return 0;
+    int low=bound((z0-16)/4,0,NEAR_BUCKETS-1),high=bound((z1+16)/4,0,NEAR_BUCKETS-1);
+    if(z1+16>=4*NEAR_BUCKETS || high-low>=(int)COUNT(body_buckets))return 0;
     if(reuse){
         for(int k=body_low;k<=body_high;k++){
-            struct BodyBucket chain=body_buckets[k];
+            struct BodyBucket chain=body_buckets[k-body_low];
             if(chain.tail<0)continue;
             uint32_t *tail=packets[chain.tail].window.code;
             *tail=(8u<<24)|getaddr(order+k);
@@ -1264,7 +1272,7 @@ static int draw_cached_body(int chase){
         previous_start=used;previous_damage=run.dented;previous_light=street_shade;previous_chase=chase;
         memcpy(previous,corners,sizeof(previous));
         configure_view(&rolling.view);project_batch(body_points,screen,wheels[0].first);
-        body_low=bound((z0-16)/4,0,NEAR_BUCKETS-1);body_high=bound((z1+16)/4,0,NEAR_BUCKETS-1);
+        body_low=low;body_high=high;
         // The exporter checks every body vertex at its maximum deformation
         // against the projected box. Its depth extrema also bound every face.
         const struct FaceGroup *groups=chase?rear_groups:all_car_groups;
@@ -1278,7 +1286,7 @@ static int draw_cached_body(int chase){
         unsigned begin=(uintptr_t)(packets+previous_start)&0xffffff;
         unsigned end=(uintptr_t)(packets+used)&0xffffff;
         for(int k=body_low;k<=body_high;k++){
-            struct BodyBucket *chain=body_buckets+k;
+            struct BodyBucket *chain=body_buckets+(k-body_low);
             unsigned addr=getaddr(order+k);
             chain->tail=-1;
             if(addr<begin || addr>=end)continue;
@@ -1374,7 +1382,6 @@ static void render_resident(unsigned i){
     }
 }
 
-enum { MAX_CULL_GROUPS=CITY_MAX_GROUPS>48?CITY_MAX_GROUPS:48 };
 struct CullPlane {int n[3];unsigned char hi[3];};
 static struct CullPlane view_planes[4];
 // Conservative Q5 ratios enclose the viewport around optical center (160,110).
@@ -1403,15 +1410,16 @@ static void draw_far_world(const struct Mesh *mesh,int first,int end,int lod,int
         if((a->x<0 && b->x<0 && c->x<0) || (a->x>=320 && b->x>=320 && c->x>=320) ||
            (a->y<0 && b->y<0 && c->y<0) || (a->y>=240 && b->y>=240 && c->y>=240))continue;
         bridge_support_behind_deck=view_above_support(f,mesh->points,ia,ib,ic);
-        if(!batched && (bridge_detail(f,(a->depth+b->depth+c->depth)/3) ||
+        if(!batched && (near_bridge_deck || (building_floor_z!=-32768 && f->tex==254 && (f->shade&0xc0))) &&
+            (bridge_detail(f,(a->depth+b->depth+c->depth)/3) ||
             (hotel_face_near(f,(a->depth+b->depth+c->depth)/3) &&
              (hotel_edge_warps(a,b) || hotel_edge_warps(b,c) || hotel_edge_warps(c,a))))){
             support_floor_face=building_floor_z!=-32768 && below_car(mesh->points+ia,mesh->points+ib,mesh->points+ic);
             surface_triangle(a,b,c,f->uv,f,2);continue;
         }
         int floor=building_floor_z!= -32768 && below_car(mesh->points+ia,mesh->points+ib,mesh->points+ic);
-        int area=(b->x-a->x)*(c->y-a->y)-(b->y-a->y)*(c->x-a->x);
-        if(!area || (material_single_sided(f) && area>0))continue;
+        int area=screen_area(a,b,c);
+        if(!area || (area>0 && material_single_sided(f)))continue;
         if((unsigned)(a->x|a->y|b->x|b->y|c->x|c->y)>511 &&
            (abs(a->x-b->x)>1023 || abs(a->x-c->x)>1023 || abs(b->x-c->x)>1023 ||
             abs(a->y-b->y)>511 || abs(a->y-c->y)>511 || abs(b->y-c->y)>511 ||
@@ -1489,7 +1497,8 @@ static void render_world_mesh(const struct Mesh *m,const MATRIX *view,const stru
         // Allow for normal quantization over the full signed-short point range.
         offsets[i]=(view->t[2]*frustum_scale[i]*128)+(sign*view->t[i>>1]+28)*4096;
     }
-    unsigned char visible[MAX_CULL_GROUPS],use_lod[MAX_CULL_GROUPS]={0};
+    unsigned char *visible=RENDER_SCRATCH->group_visible;
+    unsigned char *use_lod=RENDER_SCRATCH->group_lod;
     int first=m->points_n,last=-1,batched=1;
     int driving=!run.on_foot && (lower_detail || abs(run.speed)>=8);
     int range=(terrain?(heavy_frames>=6?8:lower_detail?12:48):(lower_detail?8:14))*UNIT;
@@ -1514,6 +1523,7 @@ static void render_world_mesh(const struct Mesh *m,const MATRIX *view,const stru
             if(offsets[i]+p->n[0]*x+p->n[1]*y+p->n[2]*z<0)break;
         }
         visible[g]=0;
+        use_lod[g]=0;
         if(i!=4)continue;
         int count=m->faces_n-g*FACES_PER_GROUP;
         if(count>FACES_PER_GROUP)count=FACES_PER_GROUP;
@@ -2227,8 +2237,13 @@ int main(void) {
                 // One CD seek cannot change the LOD. Consecutive slow frames
                 // lower detail; sustained spare time restores it.
                 heavy_frames=bound(heavy_frames+(elapsed>3?2:elapsed<3 && !ground_reused?-1:0),0,12);
-                frame_pressure=bound(frame_pressure+(elapsed>TARGET_VBLANKS?2:elapsed<TARGET_VBLANKS && !ground_reused?-1:0),0,12);
-                if(frame_pressure>=8)lower_detail=1;
+                // Accumulate the frame-time error against a fractional VBlank
+                // budget. At 60 Hz both two- and three-VBlank frames matter.
+                int target=(!run.on_foot && run.speed)?TARGET_DRIVE_FPS:30;
+                int error=elapsed*target-(int)refresh_hz;
+                if(error>0 || !ground_reused)
+                    frame_pressure=bound(frame_pressure+bound(error,-24,24),0,120);
+                if(frame_pressure>=96)lower_detail=1;
                 else if(frame_pressure==0)lower_detail=0;
             }
             run.vblanks+=elapsed;

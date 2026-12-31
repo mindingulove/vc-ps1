@@ -3,6 +3,7 @@
 # ///
 """Keep small orthographic building views resident across CD page changes."""
 from pathlib import Path
+from bisect import bisect_left, bisect_right
 import json
 import math
 import struct
@@ -207,7 +208,17 @@ rgb=np.asarray(atlas.convert("RGB").quantize(15).convert("RGB"),dtype=np.uint16)
 words=rgb[:,:,0] | rgb[:,:,1]<<5 | rgb[:,:,2]<<10
 (out/"ocean-hotels.raw").write_bytes(np.where(np.asarray(atlas)[:,:,3]<96,0,np.where(words,words,0x8000)).astype("<u2").tobytes())
 records.sort(key=lambda r: r[1])
+skyline_range, visibility_cell = 384, 16
+ys = [r[1] for r in records]
+# Bound the padded square before frustum rejection, including camera-cell corners.
+width = 2 * skyline_range + visibility_cell
+capacity = 1
+for bottom in sorted(set(ys)):
+    strip = records[bisect_left(ys, bottom):bisect_right(ys, bottom + width)]
+    xs = sorted(record[0] for record in strip)
+    capacity = max(capacity, max(bisect_right(xs, x + width) - i for i, x in enumerate(xs)))
 with (out / "skyline.h").open("w") as f:
+    print(f"enum {{ SKYLINE_RANGE={skyline_range}, VIS_CELL={visibility_cell}, SKYLINE_CAPACITY={capacity} }};", file=f)
     print("static const struct Point ocean_hotels[][8]={",file=f)
     for box in hotel_boxes:
         assert np.abs(box).max()<32768

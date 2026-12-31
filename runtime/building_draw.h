@@ -97,6 +97,41 @@ static int north_frontages_visible(int focus_y){
 // of packets, submit only that placement's skyline pieces behind its detail.
 enum {BUILDING_FALLBACK_PACKETS=128};
 static unsigned suppressed_skyline_pages;
+enum { VIS_TURN=256 };
+static unsigned short skyline_candidates[SKYLINE_CAPACITY];
+static unsigned skyline_count;
+_Static_assert(COUNT(skyline)<=65535,"skyline indices fit");
+
+// Keep a conservative set for every eye in this cell and a small camera turn.
+// The original per-building test still decides what to draw each frame.
+static void select_skyline_candidates(int x,int y){
+    static int valid,cell_x,cell_y,sine,cosine;
+    if(valid && (x&-VIS_CELL)==cell_x && (y&-VIS_CELL)==cell_y &&
+       abs(cam_s-sine)<=VIS_TURN && abs(cam_c-cosine)<=VIS_TURN)return;
+    valid=1;cell_x=x&-VIS_CELL;cell_y=y&-VIS_CELL;sine=cam_s;cosine=cam_c;
+    int cx=cell_x+VIS_CELL/2,cy=cell_y+VIS_CELL/2;
+    skyline_count=0;
+    unsigned lo=0,hi=COUNT(skyline);
+    while(lo<hi){
+        unsigned mid=(lo+hi)/2;
+        if(skyline[mid].y<cy-SKYLINE_RANGE-VIS_CELL/2)lo=mid+1;else hi=mid;
+    }
+    for(unsigned i=lo;i<COUNT(skyline);i++){
+        const struct SkylineBuilding *b=skyline+i;
+        int dx=b->x-cx,dy=b->y-cy;
+        if(dy>SKYLINE_RANGE+VIS_CELL/2)break;
+        if(abs(dx)>SKYLINE_RANGE+VIS_CELL/2)continue;
+        int ahead=(dx*sine+dy*cosine)>>12,side=(dx*cosine-dy*sine)>>12;
+        int radius=b->width+b->depth;
+        // Bound the change of either dot product from camera translation,
+        // Q12 sine/cosine changes, and fixed-point rounding. The side plane
+        // compares two dot products, so it needs twice that allowance.
+        int slack=VIS_CELL+2+((abs(dx)+abs(dy))*VIS_TURN>>12);
+        if(ahead+radius+slack<1 || ahead-slack>SKYLINE_RANGE ||
+           abs(side)>ahead+2*(radius+slack))continue;
+        skyline_candidates[skyline_count++]=i;
+    }
+}
 static void draw_skyline(unsigned missing){
     if(!missing)suppressed_skyline_pages=0;
     if(!missing && visible_bounds(-153*UNIT,838*UNIT,-11*UNIT,981*UNIT,320*UNIT)){
@@ -118,28 +153,25 @@ static void draw_skyline(unsigned missing){
             if(visible_bounds(l->x0,l->y0,l->x1,l->y1,128*UNIT))resident|=1u<<k;
         }
     }
-    enum { RANGE=384, FIRST_BUCKET=BUCKETS-180 };
+    enum { RANGE=SKYLINE_RANGE, FIRST_BUCKET=BUCKETS-180 };
     // Four distant depth buckets share an OT entry. Each batch of quads
     // needs one texture-window reset before its first command executes.
     static DR_TWIN reset[RANGE/16+1];
     unsigned occupied=0;
     _Static_assert(sizeof(POLY_FT4)<=sizeof(*packets),"skyline quad packet");
-    int x=cam_x>>6,y=cam_y>>6,lo=0,hi=COUNT(skyline);
-    while(lo<hi){
-        int mid=(lo+hi)/2;
-        if(skyline[mid].y<y-RANGE)lo=mid+1;else hi=mid;
-    }
+    int x=cam_x>>6,y=cam_y>>6;
+    select_skyline_candidates(x,y);
     // Project vertices relative to the camera to fit the GTE short inputs.
     MATRIX m=world_view;m.t[0]=m.t[1]=m.t[2]=0;
     configure_view(&m);
     int saved_limit=packet_limit;
     if(missing)packet_limit-=COUNT(reset);
     int limit=missing?packet_limit:packet_limit-650;
-    for(unsigned i=lo;i<COUNT(skyline) && used+2<limit;i++){
+    for(unsigned j=0;j<skyline_count && used+2<limit;j++){
+        unsigned i=skyline_candidates[j];
         const struct SkylineBuilding *b=skyline+i;
         int dx=b->x-x,dy=b->y-y;
-        if(dy>RANGE)break;
-        if(abs(dx)>RANGE)continue;
+        if(abs(dy)>RANGE || abs(dx)>RANGE)continue;
         unsigned owner=b->owner_low+((unsigned)b->owner_high<<7);
         if(missing){
             unsigned slots=missing;
@@ -311,6 +343,7 @@ static void draw_buildings(void){
     run.building_pages=run.backdrop=0;
     unsigned draw_mask[2]={0,0},coarse_mask=0,box_mask=0;
     int detail_cost[BUILDING_SLOTS]={0},dense_faces=0,dense_pages=0;
+    int moving_under_load=!run.on_foot && run.speed && heavy_frames>=6;
     for(int i=0;i<BUILDING_SLOTS;i++){
         struct BuildingPage *p=building_pages+i;
         if(!p->valid || (resident_landmarks&p->landmark))continue;
@@ -349,6 +382,8 @@ static void draw_buildings(void){
             }
         }
         int range=building_detail_range(r->x1-r->x0,r->y1-r->y0);
+        if(moving_under_load && p->has_proxy && !p->lod.faces_n &&
+           !p->shoreline && !p->foliage && p->cover_height==32767)range=24;
         // Keep a loaded facade for a few extra metres on departure.
         if(p->full_view)range+=4;
         int far=distance>range*range;
@@ -369,13 +404,18 @@ static void draw_buildings(void){
         // Keep setbacks, wings and roof geometry while the building spans
         // much of the view. Reserve the flat bake for small distant pages.
         int span=bound((r->x1-r->x0)+(r->y1-r->y0)+(p->top-p->bottom),32,120);
+        if(moving_under_load && !p->foliage && range<=28)span=range;
         if(far && p->has_proxy && !p->shoreline && distance>span*span)box_mask|=1u<<i;
         if(!p->foliage && !p->shoreline && far)
             coarse_mask|=1u<<i;
     }
     // Several district-sized pages can share a street. Spend the full-detail
     // budget on the nearest ones and draw the indexed models for the rest.
-    while(dense_faces>1600 && dense_pages>3){
+    // While driving through a dense block, keep the closest facade detailed
+    // and use the other buildings' own indexed LODs when frames run long.
+    int face_budget=moving_under_load?700:1600;
+    int protected_pages=moving_under_load?1:3;
+    while(dense_faces>face_budget && dense_pages>protected_pages){
         int farthest=-1;
         for(int i=0;i<BUILDING_SLOTS;i++)
             if(detail_cost[i] && (farthest<0 || detail_cost[i]>detail_cost[farthest]))farthest=i;
