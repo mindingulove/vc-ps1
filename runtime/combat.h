@@ -25,7 +25,9 @@ static void confiscate_guns(void){
 static int counter_until[STREET_PEDS],punch_start[STREET_PEDS],punch_hit[STREET_PEDS];
 static int aim_lock=-1,aiming;
 static unsigned fight_random=1;
-static POLY_FT4 hud_glyphs[80];
+// Time, signed cash, health with heart, wanted stars, and reserve/clip ammo.
+// Each character uses a foreground quad and a shadow quad.
+static POLY_FT4 hud_glyphs[2*(5+12+4+6+7)];
 static unsigned glyph_count;
 static POLY_FT4 weapon_icon;
 
@@ -327,6 +329,7 @@ static void hud_quad(POLY_FT4 *p, struct TextureTile t,int u,int v,int size,
     p->tpage=t.page;p->clut=t.clut;addPrim(order,p);
 }
 static void hud_character(int id,int x,int y,int w,int h,int color){
+    if(glyph_count+2>COUNT(hud_glyphs))return;
     struct TextureTile t=hud_font[0];
     int u=t.u+16*(id%4),v=t.v+16*(id/4);
     hud_quad(hud_glyphs+glyph_count++,t,u,v,16,x,y,w,h,color);

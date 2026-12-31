@@ -20,7 +20,7 @@ sh runtime/build_from_game.sh "/path/to/Grand Theft Auto Vice City"
 
 The first build needs internet access for pinned DragonFF, Meshoptimizer, mkpsxiso, PSn00bSDK and Python dependencies. Allow several GB for local build files. Set `BLENDER` if Blender lives outside `/Applications/Blender.app`. The command imports the PC game, generates the Blender scenes, builds the PS1 executable, packs the disc, and checks the packaged files. Output is under `build/disc/`.
 
-Open **`build/disc/ocean.cue`** in a PS1 emulator, keeping `ocean.bin` alongside it. The default build targets emulator boot. For a developer checkout with SDL2 and the PCSX-ReARMed libretro core installed under `.deps/`, `sh runtime/play.sh` starts the bundled Mac frontend. ![Vice City PS1 main menu](docs/screenshots/title-menu.png)
+Open **`build/disc/ocean.cue`** in a PS1 emulator, keeping `ocean.bin` alongside it. The default build targets emulator boot. For the optional regional disc data, see [PS1 disc setup and DMA](#ps1-disc-setup-and-dma). For a developer checkout with SDL2 and the PCSX-ReARMed libretro core installed under `.deps/`, `sh runtime/play.sh` starts the bundled Mac frontend. ![Vice City PS1 main menu](docs/screenshots/title-menu.png)
 
 The title screen opens before city assets load. Use Up/Down and Cross (arrow keys and Enter on Mac).
 
@@ -42,7 +42,41 @@ Seven safehouses use the original map coordinates and prices. Green dots on the 
 
 ![Opening cutscene running in the PS1 emulator](docs/screenshots/opening-story.png)
 
+## PS1 disc setup and DMA
+
+DMA transfers move graphics commands, disc data, and audio samples between PS1 memory and hardware. The build installs PSn00bSDK 0.24 and links its hardware libraries into `OCEAN.EXE`. The current build has no DMA asset to import from *Driver*.
+
+The optional PlayStation-specific input is the regional **disc system area**. If you saved `license.dat` (or `license_data.dat` from `dumpsxiso`) during your Driver import, copy that file before building. Use data you are authorized to use for the target region. Run these commands from the repository root:
+
+```sh
+mkdir -p build/disc
+cp "/path/to/license_data.dat" build/disc/license.dat
+sh runtime/build_from_game.sh "/path/to/Grand Theft Auto Vice City"
+```
+
+If you only have an authorized raw PS1 disc dump, use its **MODE2/2352 data-track BIN**, as identified in its CUE. From the repository root, this reads the first 12 sectors, strips the 16-byte sector headers, and saves the 28,032 bytes the packager expects:
+
+```sh
+python3 - "/path/to/data-track.bin" <<'PY'
+import sys
+from pathlib import Path
+
+with Path(sys.argv[1]).open("rb") as track:
+    sectors = [track.read(2352) for _ in range(12)]
+sync = b"\x00" + b"\xff" * 10 + b"\x00"
+if any(len(s) != 2352 or s[:12] != sync or s[15] != 2 for s in sectors):
+    sys.exit("Expected a raw MODE2/2352 data track starting at sector zero")
+out = Path("build/disc/license.dat")
+out.parent.mkdir(parents=True, exist_ok=True)
+out.write_bytes(b"".join(s[16:] for s in sectors))
+PY
+```
+
+Run the same build command after extraction. The packager picks up `build/disc/license.dat` automatically. Check for `<license file="license.dat"/>` in `build/disc/disc.xml`. The verified boot target is PCSX-ReARMed with HLE BIOS and 2 MiB RAM. Boot on a physical PS1 with its retail BIOS remains unverified.
+
 ## Gameplay
+
+While driving, the HUD shows `GEAR 1 / FPS: 25`, for example. The counter measures rendered game frames over approximately one second. It displays `--` until the first sample is ready.
 
 | Ocean Drive | Bridge approach | Tommy on foot |
 | --- | --- | --- |

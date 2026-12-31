@@ -1970,8 +1970,10 @@ int main(void) {
     run.vram_bytes=PIXEL_VRAM_BYTES+BUILDING_SLOTS*2592+18*2080+2*320*240*2+2*(font.prect->w*font.prect->h+
                                                 font.crect->w*font.crect->h);
     int frame=boot_front, previous=0, last_buttons=0;
+    const unsigned refresh_hz=GetVideoMode()==MODE_PAL?50:60;
+    unsigned fps=0,sample_frames=0,sample_start=0;
     for (;;) {
-        if(movie_queue || (run.story_suit && suit_loaded!=run.story_suit)){play_story_movies(&frame);previous=last_buttons=read_buttons();}
+        if(movie_queue || (run.story_suit && suit_loaded!=run.story_suit)){play_story_movies(&frame);previous=last_buttons=read_buttons();sample_start=sample_frames=fps=0;}
         drive_checkpoint(11);
         building_eye_z=chassis_height/64;finish_building_read();
         if(arrival_requested<0 && (requested_action<0 || run.stream==NORTH_READING))north_tick();
@@ -2176,8 +2178,9 @@ int main(void) {
             if(run.story_step && !clip_open && race_point<0){
                 objective=update_story(px,py);
             }
-            char indicator[]="GEAR 1";
+            char indicator[]="GEAR 1 / FPS: --";
             indicator[5]=run.gear?'0'+run.gear:'R';
+            if(fps)sprintf(indicator+14,"%02u",fps);
             if(!clip_open && !map_open)objective=street_race_prompt(edge,safehouse_prompt(edge,objective));
             void *next=FntSort(order,hud_packets,8,8,clip_open?clips[clip_index].package:label);
             next=FntSort(order,next,8,22,clip_open?clips[clip_index].name:run.on_foot?"TOMMY   ON FOOT":indicator);
@@ -2211,6 +2214,13 @@ int main(void) {
         run.signal_lights=visible_signals;run.reverse_lights=visible_reverse;run.damage_particles=visible_damage;
         while(pending_display_y>=0)VSync(0);
         int now=VSync(-1);
+        unsigned ticks=(unsigned)now-sample_start;
+        if(sample_start)sample_frames++;
+        if(!sample_start || ticks>=refresh_hz){
+            if(sample_frames)fps=(sample_frames*refresh_hz+ticks/2)/ticks;
+            sample_start=now;
+            sample_frames=0;
+        }
         if (previous) {
             int elapsed=now-previous;
             if(!map_open && !trainer_menu && !clip_open){
