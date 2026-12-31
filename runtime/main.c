@@ -102,13 +102,13 @@ static int body_cache_frame=-2,body_cache_end;
 // Preserve close depth ordering and separate the final background layers.
 enum { NEAR_BUCKETS=512, LAST_LAYERS=4, ORDER_SIZE=NEAR_BUCKETS+(BUCKETS-NEAR_BUCKETS-LAST_LAYERS)/4+LAST_LAYERS };
 static uint32_t order[ORDER_SIZE];
-static inline uint32_t *depth_tag(int bucket){
+static inline __attribute__((always_inline)) uint32_t *depth_tag(int bucket){
     if(bucket<NEAR_BUCKETS)return order+bucket;
     if(bucket>=BUCKETS-LAST_LAYERS)return order+ORDER_SIZE-(BUCKETS-bucket);
     return order+NEAR_BUCKETS+((bucket-NEAR_BUCKETS)>>2);
 }
 // One DMA tag submits GP0(E2h) and the textured triangle in order.
-static inline void submit_textured(struct Packet *packet,int bucket,uint32_t window){
+static inline __attribute__((always_inline)) void submit_textured(struct Packet *packet,int bucket,uint32_t window){
     uint32_t *dma=packet->window.code;
     packet->triangle.tag=window;
     uint32_t *head=depth_tag(bucket);
@@ -638,6 +638,25 @@ static void init_world_styles(void){
     }
 }
 
+// GTE screen coordinates saturate to signed 11 bits. Test X and Y in
+// parallel. Bit 11 in each biased sum means the upper edge was crossed.
+static inline __attribute__((always_inline)) int outside_view(const struct Screen *a,const struct Screen *b,const struct Screen *c){
+    uint32_t pa,pb,pc;
+    __builtin_memcpy(&pa,a,4);__builtin_memcpy(&pb,b,4);__builtin_memcpy(&pc,c,4);
+    if(pa&pb&pc&0x80008000u)return 1;
+    const uint32_t mask=0x07ff07ffu,sign=0x04000400u;
+    const uint32_t bias=((1024u-240)<<16)+(1024u-320);
+    pa=((pa&mask)^sign)+bias;
+    pb=((pb&mask)^sign)+bias;
+    pc=((pc&mask)^sign)+bias;
+    return (pa&pb&pc&0x08000800u)!=0;
+}
+
+// Exact unsigned division by twelve for three positive projected depths.
+static inline __attribute__((always_inline)) int face_bucket(unsigned depth_sum){
+    return ((uint64_t)depth_sum*0xaaaaaaabu)>>35;
+}
+
 // Integer projection can leave a one-pixel crack where a long road edge
 // meets two shorter ones. Give large deck faces a one-pixel raster overlap.
 static __attribute__((noinline)) void seal_deck_edge(POLY_FT3 *p){
@@ -655,16 +674,16 @@ static inline void textured_face(struct Packet *packet,int bucket,const struct S
                                  const struct Screen *c,const struct Face *face,struct RigidStyle style,
                                  unsigned rgb,int semi,int half_uv){
     POLY_FT3 *p=&packet->triangle;
-    unsigned color=(semi?0x26000000u:0x24000000u)|(rgb&255)*0x010101u;
+    unsigned color=0x24000000u|((unsigned)semi<<25)|(rgb&255)*0x010101u;
     __builtin_memcpy(&p->r0,&color,4);
     __builtin_memcpy(&p->x0,a,4);__builtin_memcpy(&p->x1,b,4);__builtin_memcpy(&p->x2,c,4);
-    if(face->tex==54 || face->tex==59)seal_deck_edge(p);
     unsigned short uv0,uv1,uv2;
     __builtin_memcpy(&uv0,face->uv,2);__builtin_memcpy(&uv1,face->uv+2,2);__builtin_memcpy(&uv2,face->uv+4,2);
     if(half_uv){uv0=(uv0&0xfefe)>>1;uv1=(uv1&0xfefe)>>1;uv2=(uv2&0xfefe)>>1;}
     unsigned pair0=((unsigned)style.clut<<16)|uv0,pair1=((unsigned)style.tpage<<16)|uv1;
     __builtin_memcpy(&p->u0,&pair0,4);__builtin_memcpy(&p->u1,&pair1,4);__builtin_memcpy(&p->u2,&uv2,2);
     submit_textured(packet,bucket,style.window);
+    if(face->tex==54 || face->tex==59)seal_deck_edge(p);
 }
 // Land under the boardwalk draws after water and before the paved surface.
 static int near_paved_ground,near_bridge_deck;
@@ -717,7 +736,7 @@ static inline int material_single_sided(const struct Face *f){
 // supplies its own daytime streets, but needs the same night signs.
 enum { CITY_NEON=45 };
 static int neon_only;
-static inline int skip_city_face(const struct Face *f){
+static inline __attribute__((always_inline)) int skip_city_face(const struct Face *f){
     if(f->tex!=CITY_NEON)return neon_only;
     const unsigned char *m=neon_materials[f->shade];
     return minute_of_day>=m[2]*60 && minute_of_day<m[1]*60;
@@ -725,11 +744,11 @@ static inline int skip_city_face(const struct Face *f){
 
 static int bridge_support_behind_deck;
 
-static int support_surface(const struct Face *f){
+static inline __attribute__((always_inline)) int support_surface(const struct Face *f){
     return (f->tex==58 && (f->shade&128)) || (f->tex==251 && (f->shade&64)) || (f->tex==253 && f->shade==122);
 }
 
-static inline int view_above_support(const struct Face *f,const struct Point *points,unsigned a,unsigned b,unsigned c){
+static inline __attribute__((always_inline)) int view_above_support(const struct Face *f,const struct Point *points,unsigned a,unsigned b,unsigned c){
     if(!support_surface(f))return 0;
     return eye_height>points[a].z && eye_height>points[b].z && eye_height>points[c].z;
 }
@@ -1027,12 +1046,10 @@ static inline __attribute__((always_inline)) void draw_rigid_faces(const struct 
     for(int i=0;i<count && used<packet_limit;i++){
         const struct Face *f=m->faces+(indices?indices[i]:i);
         const struct Screen *a=screen+f->ids[0],*b=screen+f->ids[1],*c=screen+f->ids[2];
-        int ax=a->x,ay=a->y,bx=b->x,by=b->y,cx=c->x,cy=c->y;
         int area=screen_area(a,b,c);
         if(!area || (sided && area>0))continue;
-        if((ax<0 && bx<0 && cx<0) || (ax>=320 && bx>=320 && cx>=320) ||
-           (ay<0 && by<0 && cy<0) || (ay>=240 && by>=240 && cy>=240))continue;
-        int z=(a->depth+b->depth+c->depth)/12;
+        if(outside_view(a,b,c))continue;
+        int z=face_bucket(a->depth+b->depth+c->depth);
         int bucket=z;
         if(ground)bucket=f->tex==NORTH_GRASS?coastal_bucket(z):z+BUCKETS/2;
         if(detailed_car>=2){
@@ -1407,19 +1424,19 @@ static void draw_far_world(const struct Mesh *mesh,int first,int end,int lod,int
         unsigned ia=f->ids[0],ib=f->ids[1],ic=f->ids[2];
         if(lod){ia=mesh->points[ia].pad;ib=mesh->points[ib].pad;ic=mesh->points[ic].pad;}
         const struct Screen *a=screen+ia,*b=screen+ib,*c=screen+ic;
-        if((a->x<0 && b->x<0 && c->x<0) || (a->x>=320 && b->x>=320 && c->x>=320) ||
-           (a->y<0 && b->y<0 && c->y<0) || (a->y>=240 && b->y>=240 && c->y>=240))continue;
+        if(outside_view(a,b,c))continue;
         bridge_support_behind_deck=view_above_support(f,mesh->points,ia,ib,ic);
-        if(!batched && (near_bridge_deck || (building_floor_z!=-32768 && f->tex==254 && (f->shade&0xc0))) &&
-            (bridge_detail(f,(a->depth+b->depth+c->depth)/3) ||
-            (hotel_face_near(f,(a->depth+b->depth+c->depth)/3) &&
+        unsigned depth_sum=a->depth+b->depth+c->depth;
+        // Both detail paths use the same 32 m cutoff on average vertex depth.
+        if(!batched && depth_sum<3*32*UNIT && (bridge_detail(f,0) ||
+            (hotel_face_near(f,0) &&
              (hotel_edge_warps(a,b) || hotel_edge_warps(b,c) || hotel_edge_warps(c,a))))){
             support_floor_face=building_floor_z!=-32768 && below_car(mesh->points+ia,mesh->points+ib,mesh->points+ic);
             surface_triangle(a,b,c,f->uv,f,2);continue;
         }
-        int floor=building_floor_z!= -32768 && below_car(mesh->points+ia,mesh->points+ib,mesh->points+ic);
         int area=screen_area(a,b,c);
         if(!area || (area>0 && material_single_sided(f)))continue;
+        int floor=building_floor_z!= -32768 && below_car(mesh->points+ia,mesh->points+ib,mesh->points+ic);
         if((unsigned)(a->x|a->y|b->x|b->y|c->x|c->y)>511 &&
            (abs(a->x-b->x)>1023 || abs(a->x-c->x)>1023 || abs(b->x-c->x)>1023 ||
             abs(a->y-b->y)>511 || abs(a->y-c->y)>511 || abs(b->y-c->y)>511 ||
@@ -1432,7 +1449,7 @@ static void draw_far_world(const struct Mesh *mesh,int first,int end,int lod,int
             }
             support_floor_face=floor;clip_large(a,b,c,f->uv,f,0,0);continue;
         }
-        int z=(a->depth+b->depth+c->depth)/12;
+        int z=face_bucket(depth_sum);
         if(z>=BUCKETS/2)continue;
         int tex=f->tex,shade=f->shade;
         int covered=tex>=48 && tex<=50;
@@ -1960,6 +1977,14 @@ static void drive_checkpoint(unsigned number) {
     DrawSync(0);
 }
 
+// The GPU owns the previous ordering table until its draw finishes. Physics
+// and camera updates only need CPU data and can run while that draw completes.
+static void begin_scene(int frame){
+    DrawSync(0);
+    if(run.frames)pending_display_y=display[frame].disp.y;
+    ClearOTagR(order,ORDER_SIZE);
+}
+
 int main(void) {
     // Watermark the unused part of the top 16 KiB, leaving live frames untouched.
     uintptr_t sp; __asm__ volatile("move %0,$sp":"=r"(sp));
@@ -2040,11 +2065,10 @@ int main(void) {
         else if(arrival_loaded>=0)arrival_loaded=arrival_buffered=-1;
         radio_tick(edge,map_open,urgent_ground);
         drive_checkpoint(22);
-        DrawSync(0);
-        if(run.frames)pending_display_y=display[frame].disp.y;
+        int overlap_drive=run.speed && !run.on_foot && !map_open && !trainer_menu && !clip_open;
+        if(!overlap_drive)begin_scene(frame);
         clock_tick((buttons&PAD_SELECT)?edge:0,frame);
         drive_checkpoint(14);
-        ClearOTagR(order,ORDER_SIZE);
         if(map_open || trainer_menu || clip_open || !run.health)foot_tick=VSync(-1);
         if(trainer_menu){
             setRGB0(draw+frame,18,22,40);draw_trainer();
@@ -2109,6 +2133,7 @@ int main(void) {
                 vehicle_floor_bucket=support_depth+(extent>>2)+8;
             }else vehicle_floor_bucket=support_depth+24;
             drive_checkpoint(16);
+            if(overlap_drive)begin_scene(frame);
             used=0;
             view(0);
             prepare_parked_ground(run.on_foot?run.player_x:run.x,focus_y);
