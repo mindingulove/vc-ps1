@@ -74,6 +74,13 @@ PY
 
 Run the same build command after extraction. The packager picks up `build/disc/license.dat` automatically. Check for `<license file="license.dat"/>` in `build/disc/disc.xml`. The verified boot target is PCSX-ReARMed with HLE BIOS and 2 MiB RAM. Boot on a physical PS1 with its retail BIOS remains unverified.
 
+### Low-poly palms and lamp posts
+
+The normal build imports both from classic Vice City for Windows. It reads the models from `models/gta3.img` using `models/gta3.dir`, and takes their position, rotation, and scale from the map placements. No separate *Driver* import is needed for these props.
+
+- **Palms.** For supported palm models, the exporter replaces each four-point ring of the trunk with a three-point ring. It keeps the height and center of each ring, so a leaning trunk keeps its shape. The original fronds go into the streamed scenery. Nearby `veg_palm04` instances also draw a shared solid trunk because simplifying a whole map cell can erase thin trunks. [Trunk conversion](world/palm_trunks.py) · [Street palm export](world/export_street_palms.py)
+- **Lamp posts and traffic signals.** The exporter uses the detailed model for each of six fixture types. The three ordinary lamp posts keep their source triangles. On `mlamppost` and the two traffic signals, long narrow shafts become three-sided tubes, and the housings are simplified by material. Bulb positions and colors come from the map's `2dfx` light records, so the renderer can draw the glow separately from the pole. [Fixture conversion](runtime/pack_lights.py) · [Light placement](runtime/import_lights.py)
+
 ## Gameplay
 
 While driving, the HUD shows `GEAR 1 / FPS: 25`, for example. The counter measures rendered game frames over approximately one second. It displays `--` until the first sample is ready.
