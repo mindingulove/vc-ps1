@@ -8,7 +8,7 @@ struct BuildingPage {
     uint32_t geometry[BUILDING_GEOMETRY_WORDS];
     struct Point proxy[8];
     struct Mesh lod;
-    int foliage,leaves_only,has_proxy,full_view,shoreline;
+    int foliage,leaves_only,has_proxy,full_view,shoreline,driving_mesh;
     short proxy_bounds[4],bottom,top,cover_height;unsigned short parts,landmark,placement;
     struct PageRef ref;
     unsigned char far_faces[(1000+FACES_PER_GROUP-1)/FACES_PER_GROUP];
@@ -58,6 +58,44 @@ static void prepare_building_lod(struct BuildingPage *page){
         page->far_faces[first/FACES_PER_GROUP]=left<FACES_PER_GROUP?left:FACES_PER_GROUP;
     }
 }
+// Each source face contributes one 16-bit word in the spare bits of its
+// three indices. The original ten-bit vertex indices stay independently usable.
+enum { DRIVE_COVER=44 };
+static unsigned driving_word(const struct Face *face){
+    return (face->ids[0]>>10)|((face->ids[1]>>10)<<6)|((face->ids[2]>>10)<<12);
+}
+
+static int unpack_driving_mesh(struct BuildingPage *p,const struct Face *encoded){
+    int n=p->mesh.points_n,f=p->mesh.faces_n;
+    unsigned np=driving_word(encoded+1),nf=driving_word(encoded+2);
+    unsigned offset=(8*n+14*f+3)&~3u;
+    if(!np || np>512 || np>(unsigned)n || !nf || 2*(np+nf)+3>(unsigned)f ||
+       offset+np*sizeof(struct Point)+nf*sizeof(struct Face)>sizeof(p->geometry))return 0;
+    struct Point *points=(struct Point*)((char*)p->geometry+offset);
+    struct Face *faces=(struct Face*)(points+np);
+    const struct Face *src=encoded+3;
+    for(unsigned i=0;i<np;i++,src+=2){
+        unsigned v=driving_word(src);
+        if(v>=(unsigned)n)return 0;
+        points[i]=p->mesh.points[v];points[i].pad=driving_word(src+1);
+    }
+    for(unsigned i=0;i<nf;i++,src+=2){
+        uint32_t code=driving_word(src)|(driving_word(src+1)<<16);
+        unsigned side=(code>>27)&7;
+        if(side>4)return 0;
+        faces[i].tex=code&(1u<<30)?DRIVE_COVER:56;faces[i].shade=128;
+        for(int k=0;k<3;k++){
+            unsigned id=(code>>(9*k))&511;
+            if(id>=np)return 0;
+            faces[i].ids[k]=id;
+            unsigned coords=(uint16_t)points[id].pad;
+            faces[i].uv[2*k]=16*(side&1)+((coords>>(side<2?4:0))&15);
+            faces[i].uv[2*k+1]=10*(side/2)+((coords>>(side==4?12:8))&15);
+        }
+    }
+    p->lod=(struct Mesh){points,faces,np,nf};
+    return 1;
+}
 static int publish_building_page(int slot){
     struct BuildingPage *p=building_pages+slot;
     const unsigned short *head=(const unsigned short*)page_input;
@@ -93,6 +131,15 @@ static int publish_building_page(int slot){
     unsigned char *d=(unsigned char*)p->geometry;
     __builtin_memcpy(d,(unsigned char*)page_input+2600,8*n+14*f);
     p->mesh=(struct Mesh){(struct Point*)d,(struct Face*)(d+8*n),n,f};
+    const struct Face *encoded=(const struct Face*)((const char*)page_input+2600+8*n);
+    int driving=f>=3 && driving_word(encoded)==0x5c31;
+    p->driving_mesh=driving;
+    if(driving){
+        struct Face *clean=(struct Face*)(d+8*n);
+        unsigned words=3+2*(driving_word(encoded+1)+driving_word(encoded+2));
+        if(words>f)return 0;
+        for(unsigned i=0;i<words;i++)for(int k=0;k<3;k++)clean[i].ids[k]&=1023;
+    }
     // Shore meshes include tall submerged retaining walls. Lower vertices
     // are hidden under opaque water and must not project across the canal.
     int water=SEA_HEIGHT-p->ref.oz*UNIT,min_z=32767,max_z=-32768;
@@ -130,7 +177,10 @@ static int publish_building_page(int slot){
             lod_faces[i]=face;
         }
         p->lod=(struct Mesh){lod_points,lod_faces,np,nf};
-    }else LoadImage(&mip,page_input+522);
+    }else{
+        if(driving && !unpack_driving_mesh(p,encoded))return 0;
+        LoadImage(&mip,page_input+522);
+    }
     unsigned groups=(f+FACES_PER_GROUP-1)/FACES_PER_GROUP;
     unsigned offset=2600+8*n+14*f+(p->has_proxy?sizeof(p->proxy):0);
     if((head[3]&0x4000) && offset+groups*(sizeof(struct MeshBounds)+1)<=p->ref.count*2048u){

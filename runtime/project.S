@@ -35,22 +35,35 @@ configure_view:
 project:
     blez $a2,3f
     nop
-1:
     lwc2 $0,0($a0)
     lwc2 $1,4($a0)
     addiu $a0,8
-    addiu $a2,-1
-    .word 0x4a180001
-    .word 0x48087000
-    .word 0x4809d800 /* MAC3: signed camera depth */
+    nop
+    .word 0x4a180001 /* RTPS */
+1:
+    .word 0x48087000 /* SXY2 */
+    .word 0x4809d800 /* signed MAC3 */
     .word 0x480a4800 /* IR1 */
     .word 0x480b5000 /* IR2 */
+    addiu $a2,-1
+    beqz $a2,2f
+    nop
+    lwc2 $0,0($a0)
+    lwc2 $1,4($a0)
+    addiu $a0,8
+    addiu $a1,12
+    .word 0x4a180001
+    /* Store the preceding result while the GTE transforms the next point. */
+    sw $t0,-12($a1)
+    sw $t1,-8($a1)
+    sh $t2,-4($a1)
+    b 1b
+    sh $t3,-2($a1)
+2:
     sw $t0,0($a1)
     sw $t1,4($a1)
     sh $t2,8($a1)
     sh $t3,10($a1)
-    bnez $a2,1b
-    addiu $a1,12
 3:
     jr $ra
     nop

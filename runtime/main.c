@@ -122,7 +122,14 @@ _Static_assert(__builtin_offsetof(struct Packet,triangle)==__builtin_offsetof(st
 
 static DRAWENV draw[2];
 static DISPENV display[2];
-static unsigned char hud_packets[4096] __attribute__((aligned(4)));
+// World projection finishes before the first HUD glyph is built. begin_scene
+// waits for the prior GPU list before either use of this frame workspace.
+static union {
+    unsigned char glyphs[4096];
+    unsigned char clip[COUNT(screen)];
+} frame_workspace __attribute__((aligned(4)));
+#define hud_packets frame_workspace.glyphs
+#define world_clip frame_workspace.clip
 static DR_TWIN hud_window;
 static int support_floor_face,support_ceiling,support_depth,vehicle_floor_bucket;
 static int terrain_floor_x,terrain_floor_y,testing_terrain_floor;
@@ -612,6 +619,7 @@ static int facade_depth(const struct Screen *a,const struct Screen *b,const stru
     return bound(plane/4,bound(average-120,0,BUCKETS/2-1),average+120);
 }
 
+static struct RigidStyle shell_style[BUILDING_SLOTS];
 static struct RigidStyle wall_styles[9][16],floor_styles[9],facade_styles[10][2][17];
 static struct RigidStyle indexed_style(int x,int y,int px,int py,RECT window){
     DR_TWIN command;
@@ -619,6 +627,10 @@ static struct RigidStyle indexed_style(int x,int y,int px,int py,RECT window){
     return (struct RigidStyle){command.code[0],getTPage(0,0,x,y),getClut(px,py)};
 }
 static void init_world_styles(void){
+    for(int s=0;s<BUILDING_SLOTS;s++){
+        int x=960+8*(s%8),y=448+32*(s/8);
+        shell_style[s]=indexed_style(x,y,512+s*16,185,(RECT){(x&63)/2,(y&255)/8,28,28});
+    }
     for(unsigned s=0;s<COUNT(floor_styles);s++){
         floor_styles[s]=indexed_style(320+(s/4)*64,0,512+16*s,190,(RECT){8*(s%4),24,24,24});
         for(int t=0;t<16;t++)wall_styles[s][t]=indexed_style(832+(s/4)*64,0,512+16*s,189,
@@ -671,20 +683,26 @@ static __attribute__((noinline)) void seal_deck_edge(POLY_FT3 *p){
     p->x2+=(3*p->x2>sx)-(3*p->x2<sx);p->y2+=(3*p->y2>sy)-(3*p->y2<sy);
 }
 
-static inline void textured_face(struct Packet *packet,int bucket,const struct Screen *a,const struct Screen *b,
-                                 const struct Screen *c,const struct Face *face,struct RigidStyle style,
+static inline __attribute__((always_inline)) void textured_uv(struct Packet *packet,int bucket,const struct Screen *a,const struct Screen *b,
+                                 const struct Screen *c,const unsigned char *uv,struct RigidStyle style,
                                  unsigned rgb,int semi,int half_uv){
     POLY_FT3 *p=&packet->triangle;
     unsigned color=0x24000000u|((unsigned)semi<<25)|(rgb&255)*0x010101u;
     __builtin_memcpy(&p->r0,&color,4);
     __builtin_memcpy(&p->x0,a,4);__builtin_memcpy(&p->x1,b,4);__builtin_memcpy(&p->x2,c,4);
     unsigned short uv0,uv1,uv2;
-    __builtin_memcpy(&uv0,face->uv,2);__builtin_memcpy(&uv1,face->uv+2,2);__builtin_memcpy(&uv2,face->uv+4,2);
+    __builtin_memcpy(&uv0,uv,2);__builtin_memcpy(&uv1,uv+2,2);__builtin_memcpy(&uv2,uv+4,2);
     if(half_uv){uv0=(uv0&0xfefe)>>1;uv1=(uv1&0xfefe)>>1;uv2=(uv2&0xfefe)>>1;}
     unsigned pair0=((unsigned)style.clut<<16)|uv0,pair1=((unsigned)style.tpage<<16)|uv1;
     __builtin_memcpy(&p->u0,&pair0,4);__builtin_memcpy(&p->u1,&pair1,4);__builtin_memcpy(&p->u2,&uv2,2);
     submit_textured(packet,bucket,style.window);
-    if(face->tex==54 || face->tex==59)seal_deck_edge(p);
+
+}
+static inline void textured_face(struct Packet *packet,int bucket,const struct Screen *a,const struct Screen *b,
+                                 const struct Screen *c,const struct Face *face,struct RigidStyle style,
+                                 unsigned rgb,int semi,int half_uv){
+    textured_uv(packet,bucket,a,b,c,face->uv,style,rgb,semi,half_uv);
+    if(face->tex==54 || face->tex==59)seal_deck_edge(&packet->triangle);
 }
 // Land under the boardwalk draws after water and before the paved surface.
 static int near_paved_ground,near_bridge_deck;
@@ -770,12 +788,32 @@ static __attribute__((noinline)) void emit_triangle(const struct Screen *a,const
                    const unsigned char *uv,const struct Face *f,int ground,int single_sided,int guard) {
     int ax=a->x,bx=b->x,cx=c->x;
     int ay=a->y,by=b->y,cy=c->y;
-    if(outside_view(a,b,c))return;
+    if(guard!=2 && outside_view(a,b,c))return;
     if(guard && (unsigned)(ax|ay|bx|by|cx|cy)>511 && (abs(ax-bx)>1023 || abs(ax-cx)>1023 || abs(bx-cx)>1023 ||
                  abs(ay-by)>511 || abs(ay-cy)>511 || abs(by-cy)>511 ||
                  ax<=-1023 || bx<=-1023 || cx<=-1023 || ax>=1023 || bx>=1023 || cx>=1023 ||
                  ay<=-1023 || by<=-1023 || cy<=-1023 || ay>=1023 || by>=1023 || cy>=1023)){
         clip_large(a,b,c,uv,f,ground,single_sided);return;
+    }
+    // Common opaque surfaces are two-sided. The rasterizer discards zero-area
+    // triangles; these materials need no CPU winding test or facade plane solve.
+    if(f->tex==56 || f->tex==DRIVE_COVER){
+        int z=face_bucket(a->depth+b->depth+c->depth);
+        if(z>=BUCKETS/2 || used>=packet_limit)return;
+        if(f->tex==DRIVE_COVER && building_above_cover)z=BUCKETS-8;
+        if(building_floor_z!=-32768 && support_floor_face && z<vehicle_floor_bucket)z=vehicle_floor_bucket;
+        textured_uv(packets+used++,z,a,b,c,uv,shell_style[active_building_slot],street_shade,0,0);
+        return;
+    }
+    if((f->tex==252 || (f->tex==254 && !(f->shade&0xf0))) && !single_sided && (!ground || f->tex==252) && !roster_drawing && !traffic_mesh){
+        int z=face_bucket(a->depth+b->depth+c->depth);
+        if(z>=BUCKETS/2 || used>=packet_limit)return;
+        const struct RigidStyle *style;
+        if(f->tex==252){z=far_edge_bucket(a,b,c);style=road_styles+(f->shade&127);}
+        else style=&facade_styles[active_building_slot][far_building_texture][f->shade];
+        if(support_floor_face && z<vehicle_floor_bucket)z=vehicle_floor_bucket;
+        textured_uv(packets+used++,z,a,b,c,uv,*style,street_shade,0,far_building_texture && f->tex==254);
+        return;
     }
     int area=(bx-ax)*(cy-ay)-(by-ay)*(cx-ax);
     if (!area || ((single_sided || material_single_sided(f)) && area>0)) return;
@@ -872,12 +910,7 @@ static __attribute__((noinline)) void emit_triangle(const struct Screen *a,const
         p->tpage=style->tpage;p->clut=style->clut;
         submit_textured(packet,bucket,style->window);return;
     }
-    if(tex==56){
-        int x=960+8*(active_building_slot%8),y=448+32*(active_building_slot/8);
-        p->tpage=getTPage(0,0,x,y);p->clut=getClut(512+16*active_building_slot,185);
-        setRGB0(p,street_shade,street_shade,street_shade);
-        window=(RECT){(x&63)/2,(y&255)/8,28,28};
-    }else if(tex>=60 && tex<64){
+    if(tex>=60 && tex<64){
         int slot=f->shade,x,y;facade_tile_xy(slot,&x,&y);
         setRGB0(p,street_shade,street_shade,street_shade);
         p->tpage=getTPage(0,0,x,y);p->clut=getClut(512+16*(slot%20),164+slot/20);
@@ -976,7 +1009,7 @@ static void surface_triangle(const struct Screen *a,const struct Screen *b,const
     if(outside_view(a,b,c))return;
     if(!level || (roster_drawing && abs(a->x-b->x)<=5 && abs(b->x-c->x)<=5 &&
         abs(c->x-a->x)<=5 && abs(a->y-b->y)<=5 && abs(b->y-c->y)<=5 && abs(c->y-a->y)<=5)){
-        emit_triangle(a,b,c,f->tex==253?f->uv:uv,f,f->tex==252,0,1);return;
+        emit_triangle(a,b,c,f->tex==253?f->uv:uv,f,f->tex==252,0,2);return;
     }
     const struct Screen *v[]={a,b,c};int i=0;
     if(abs(b->depth-c->depth)>abs(a->depth-b->depth))i=1;
@@ -1011,7 +1044,7 @@ static void surface_triangle(const struct Screen *a,const struct Screen *b,const
         unsigned char right[]={u,w,uv[2*j],uv[2*j+1],uv[2*k],uv[2*k+1]};
         surface_triangle(p,&mid,v[k],left,f,level-1);surface_triangle(&mid,q,v[k],right,f,level-1);return;
     }
-    emit_triangle(a,b,c,f->tex==253?f->uv:uv,f,f->tex==252,0,1);
+    emit_triangle(a,b,c,f->tex==253?f->uv:uv,f,f->tex==252,0,2);
 }
 static struct Corner edge_crossing(struct Corner a,struct Corner b) {
     // Neighbouring triangles visit their shared edge in opposite directions.
@@ -1049,7 +1082,9 @@ static inline __attribute__((always_inline)) void draw_rigid_faces(const struct 
     for(int i=0;i<count && used<packet_limit;i++){
         const struct Face *f=m->faces+(indices?indices[i]:i);
         const struct Screen *a=screen+f->ids[0],*b=screen+f->ids[1],*c=screen+f->ids[2];
-        int area=screen_area(a,b,c);
+        // Two-sided opaque meshes need no winding result. The GPU already
+        // discards a triangle with zero raster area.
+        int area=(sided || detailed_car>=2)?screen_area(a,b,c):-1;
         if(!area || (sided && area>0))continue;
         if(outside_view(a,b,c))continue;
         int z=face_bucket(a->depth+b->depth+c->depth);
@@ -1060,7 +1095,7 @@ static inline __attribute__((always_inline)) void draw_rigid_faces(const struct 
             else if(f->shade&128)bucket=bound(bucket-3,0,BUCKETS-1);
         }else if(detailed_car && (f->shade&128))bucket=bound(bucket-14,0,BUCKETS-1);
         struct Packet *packet=packets+used++;
-        if(m->points==car_points && cabin_lining(f))bucket=far_edge_bucket(a,b,c);
+        if((m->points==car_points || m->points==chase_points) && cabin_lining(f))bucket=far_edge_bucket(a,b,c);
         if(f->tex==253){
             POLY_F3 *p=(POLY_F3*)&packet->triangle;setPolyF3(p);
             if(detailed_car==2 && f->uv[4]==231)setSemiTrans(p,1);
@@ -1175,13 +1210,15 @@ static void project_wheel_points(const struct Point *points,void (*transform)(co
             m->t[row]+=((x-m->m[row][0])*w->x+(y-m->m[row][1])*w->y+(z-m->m[row][2])*w->z+z*travel+x*mount.x+y*mount.y)>>12;
         }
         configure_view(m);
-        transform(points+w->first,screen+w->first,w->count);
+        int first=points==chase_points?chase_wheel_ranges[i][0]:w->first;
+        int count=points==chase_points?chase_wheel_ranges[i][1]:w->count;
+        transform(points+first,screen+first,count);
     }
 }
 
 static void project_wheels(const struct Point *points,void (*transform)(const struct Point*,struct Screen*,int)){
     configure_view(&rolling.view);
-    transform(points,screen,rolling.layout[0].first);
+    transform(points,screen,points==chase_points?chase_wheel_ranges[0][0]:rolling.layout[0].first);
     project_wheel_points(points,transform);
 }
 
@@ -1225,9 +1262,9 @@ static void draw_mesh_faces(const struct Mesh *mesh,int ground,int chase,int fir
                 surface_triangle(a,b,c,f->uv,f,2);
             else if(roster_drawing && (!lower_detail || f->tex!=253) && a->depth<800 && b->depth<800 && c->depth<800)
                 surface_triangle(a,b,c,f->uv,f,lower_detail?1:3);
-            else if((f->tex==54 || f->tex==252 || f->tex==59 || f->tex==254) && (a->depth<1000 || b->depth<1000 || c->depth<1000))
+            else if((f->tex==54 || (!lower_detail && (f->tex==252 || f->tex==59 || f->tex==254))) && (a->depth<1000 || b->depth<1000 || c->depth<1000))
                 surface_triangle(a,b,c,f->uv,f,lower_detail?(f->tex==54):3);
-            else emit_triangle(a,b,c,f->uv,f,ground_face,single_sided,1);
+            else emit_triangle(a,b,c,f->uv,f,ground_face,single_sided,2);
             continue;
         }
         // Before intersecting the near plane, reject faces wholly beyond
@@ -1346,11 +1383,15 @@ static void render_mesh(const struct Mesh *mesh,int ground) {
     int chase=abs(run.body_roll)<24 && mesh->points==car_points && !run.dented && !run.on_foot && !view_s && view_c==4096 &&
               resolved_distance>=320 && abs(roll_q12)<384 && abs(pitch_q12)<384;
     if(mesh==&hero && rolling.layout==wheels && rolling.player && !run.on_foot && !run.dented &&
-       heavy_frames>=6 && abs(run.speed)>=12 && view_c>3784 && resolved_distance>=320 &&
+       abs(run.speed)>=12 && view_c>3784 && resolved_distance>=320 &&
        !crash_damage[rolling.owner].missing && car_bounds_safe()){
-        static const struct Mesh medium={car_points,chase_lod_faces,COUNT(car_points),COUNT(chase_lod_faces)};
-        project_wheels(body_points,project_batch);
-        draw_rigid_faces(&medium,0,medium.faces_n,1,0,0);
+        static const struct Mesh medium={chase_points,chase_lod_faces,COUNT(chase_points),COUNT(chase_lod_faces)};
+        project_wheels(chase_points,project_batch);
+        const MATRIX *v=&rolling.view;
+        int eye[3];
+        for(int k=0;k<3;k++)eye[k]=-(v->m[0][k]*v->t[0]+v->m[1][k]*v->t[1]+v->m[2][k]*v->t[2])>>12;
+        int rear=abs(eye[0])<124 && eye[1]>-596 && eye[1]<-244 && eye[2]>24 && eye[2]<356;
+        draw_rigid_faces(&medium,0,rear?CHASE_REAR_FACES:medium.faces_n,1,0,0);
         return;
     }
     if(mesh==&hero && rolling.layout==wheels && draw_cached_body(chase))return;
@@ -1427,17 +1468,15 @@ static void update_view_planes(void){
 // Store clip tests once per projected vertex. Adjacent street triangles
 // share the four viewport bits and the two GPU span guard bits.
 enum { CLIP_EDGES=0x33, CLIP_GPU_SPAN=0x40 };
-static unsigned char world_clip[COUNT(screen)];
+
 static void classify_world_points(unsigned first,unsigned end){
+    // The viewport edges and conservative hardware span limits are all
+    // multiples of 16 pixels. Quantized signed GTE coordinates index 128 bins.
+    static const unsigned char xflags[128]={[20 ... 47]=1,[48 ... 63]=65,[64 ... 111]=80,[112 ... 127]=16};
+    static const unsigned char yflags[128]={[15 ... 23]=2,[24 ... 63]=66,[64 ... 119]=96,[120 ... 127]=32};
     for(unsigned i=first;i<end;i++){
-        uint32_t xy;
-        __builtin_memcpy(&xy,screen+i,4);
-        uint32_t packed=xy&0x07ff07ffu;
-        uint32_t edges=(packed^0x04000400u)+0x031002c0u;
-        uint32_t guard=(packed+0x00800100u)&0x06000400u;
-        uint32_t outside=(xy&0x80008000u)|(edges&0x08000800u);
-        world_clip[i]=(unsigned char)((outside>>11)|(outside>>26)|
-                                      (guard?CLIP_GPU_SPAN:0));
+        uint32_t xy;__builtin_memcpy(&xy,screen+i,4);
+        world_clip[i]=xflags[(xy>>4)&127]|yflags[(xy>>20)&127];
     }
 }
 
@@ -1456,10 +1495,25 @@ static void draw_far_world(const struct Mesh *mesh,int first,int end,int lod,int
         // Most streamed street faces are asphalt, verge or a plain wall.
         // Their ordering is independent of bridges and vehicle support.
         unsigned guard=(ca|cb|cc)&CLIP_GPU_SPAN;
+        if(!guard && (f->tex==56 || f->tex==DRIVE_COVER)){
+            int z=face_bucket(a->depth+b->depth+c->depth);
+            if(z>=BUCKETS/2)continue;
+            if(f->tex==DRIVE_COVER && building_above_cover)z=BUCKETS-8;
+            if(z<vehicle_floor_bucket && below_car(mesh->points+ia,mesh->points+ib,mesh->points+ic))z=vehicle_floor_bucket;
+            textured_uv(packets+used++,z,a,b,c,f->uv,shell_style[active_building_slot],light,0,0);
+            continue;
+        }
+        if(!guard && f->tex==254 && !(f->shade&0xf0) && !bridge_detail(f,0)){
+            int z=face_bucket(a->depth+b->depth+c->depth);
+            if(z>=BUCKETS/2)continue;
+            if(z<vehicle_floor_bucket && below_car(mesh->points+ia,mesh->points+ib,mesh->points+ic))z=vehicle_floor_bucket;
+            textured_uv(packets+used++,z,a,b,c,f->uv,facade_styles[active_building_slot][far_building_texture][f->shade],light,0,far_building_texture);
+            continue;
+        }
         if(!guard && building_floor_z==-32768 &&
            (f->tex==252 || f->tex==59 || (f->tex==251 && !(f->shade&0x70)))){
             int z=face_bucket(a->depth+b->depth+c->depth);
-            if(z>=BUCKETS/2 || !screen_area(a,b,c))continue;
+            if(z>=BUCKETS/2)continue;
             int bucket=z;
             const struct RigidStyle *style;
             if(f->tex==251)style=&wall_styles[city_tex_slot][f->shade&15];
@@ -1564,7 +1618,7 @@ static void render_world_mesh(const struct Mesh *m,const MATRIX *view,const stru
     unsigned char *use_lod=RENDER_SCRATCH->group_lod;
     int first=m->points_n,last=-1,batched=1,has_far=0;
     int driving=!run.on_foot && (lower_detail || abs(run.speed)>=8);
-    int range=(terrain?(heavy_frames>=6?8:lower_detail?12:48):(lower_detail?8:14))*UNIT;
+    int range=(terrain?((heavy_frames>=6 || (!run.on_foot && abs(run.speed)>=12))?8:lower_detail?12:48):(lower_detail?8:14))*UNIT;
     int x=terrain?cam_x-terrain->x*4096:building?cam_x-building->ref.ox*64:0;
     int y=terrain?cam_y-terrain->y*4096:building?cam_y-building->ref.oy*64:0;
     int far_depth=lower_detail?bound(4*(support_depth+24),600,1000):1000;
@@ -1649,7 +1703,7 @@ static void draw_water(void){
     configure_view(&world_view);
 }
 
-#include "city_land.h"
+#include "land_rows.h"
 static void distant_land(int px,int py){
     enum {SIDE=7};
     struct Point verts[SIDE*SIDE];struct Screen projected[SIDE*SIDE];
@@ -1660,8 +1714,13 @@ static void distant_land(int px,int py){
     int x=tx*4096+2048,y=ty*4096+2048;
     for(int j=0;j<3;j++)m.t[j]+=(m.m[j][0]*x+m.m[j][1]*y)>>12;
     for(int j=0;j<SIDE;j++)for(int i=0;i<SIDE;i++){
-        int id=city_id(tx+i,ty+j);
-        verts[j*SIDE+i]=(struct Point){i*4096,j*4096,id<0?-32768:land_height[ty+j-CITY_YMIN][tx+i-CITY_XMIN],0};
+        unsigned row=ty+j-CITY_YMIN,column=tx+i-CITY_XMIN;
+        int z=-32768;
+        if(row<COUNT(land_rows)){
+            const struct LandRow *r=land_rows+row;
+            if(column>=r->start && column<r->end)z=land_heights[r->offset+column-r->start];
+        }
+        verts[j*SIDE+i]=(struct Point){i*4096,j*4096,z,0};
     }
     configure_view(&m);project(verts,projected,SIDE*SIDE);
     for(int j=0;j<SIDE-1;j++)for(int i=0;i<SIDE-1;i++){

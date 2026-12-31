@@ -7,6 +7,11 @@
 #include "libretro.h"
 #include <math.h>
 
+static int moving_fps_target(void){
+    const char *value=getenv("VC_CHECK_MOVING_FPS");
+    return value ? (!strcmp(value,"20") ? 20 : 23) : 0;
+}
+
 static enum retro_pixel_format format;
 static const char *capture;
 static unsigned frame;
@@ -1275,10 +1280,11 @@ int main(int argc,char **argv){
                 samples++;supported+=state.grounded>=3;empty+=state.city_drawn==0;
                 if(elapsed==125){snapshot="build/disc/north-stream-drive.ppm";want_capture=1;}
                 if(state.x< -222*64 || elapsed==225){
+                    double fps=(samples-1)*av.timing.fps/(state.vblanks-start_blank);
                     printf("Northern road travelled %.1f m, %.2f FPS, %d loads, %d empty frames, grounded %d/%d\n",
-                           -165-state.x/64.,(samples-1)*av.timing.fps/(state.vblanks-start_blank),
+                           -165-state.x/64.,fps,
                            state.city_loads-start_loads,empty,supported,samples);
-                    return state.x>=-222*64 || empty || supported*10<samples*9;
+                    return state.x>=-222*64 || empty || supported*10<samples*9 || fps<moving_fps_target();
                 }
             }
             continue;
@@ -2021,7 +2027,12 @@ int main(int argc,char **argv){
             int ped[9];
             memcpy(ped,ram+(strtoul(getenv("VC_PED_BODY"),NULL,16)&0x1fffff),sizeof(ped));
             pressed=0;
-            if(!t){int pose[]={70*64,196*64,0,0};memcpy(ram+address,pose,sizeof(pose));}
+            // A VBlank can interrupt a physics update that already read the old
+            // position. Confirm the staged street before timing the impact.
+            if(t<8 && (abs(state.x-70*64)>64 || abs(state.y-196*64)>64)){
+                int pose[]={70*64,196*64,0,0};memcpy(ram+address,pose,sizeof(pose));
+            }
+            if(t==8 && (abs(state.x-70*64)>64 || abs(state.y-196*64)>64))return 1;
             if(t==65){
                 if(!ped[0])return 1;
                 int pose[]={ped[1],ped[2]-168,0,heavy?52:hood?32:20};
@@ -2660,13 +2671,14 @@ int main(int argc,char **argv){
                     printf("Hotel skyline handoff active on %d timed frames\n",hotel_lod_frames);
                     if(!hotel_lod_frames)return 1;
                 }
-                if(getenv("VC_CHECK_MOVING_FPS")){
+                int target=moving_fps_target();
+                if(target){
                     if(fps<=0){puts("No timed driving frames");return 1;}
-                    printf("Moving frame budget: %.1f ms/frame, target %.1f ms/frame (23 FPS)\n",1000./fps,1000./23);
+                    printf("Moving frame budget: %.1f ms/frame, target %.1f ms/frame (%d FPS)\n",1000./fps,1000./target,target);
                     for(int loaded=0;loaded<=1;loaded++)if(timed_frames[loaded])
                         printf("Frames %s a city cell load completion: %d at %.1f ms/frame\n",
                                loaded?"with":"without",timed_frames[loaded],1000.*timed_vblanks[loaded]/(timed_frames[loaded]*av.timing.fps));
-                    if(fps<23)return 1;
+                    if(fps<target)return 1;
                 }
                 return !(y>=320 && state.city_loads>first_loads && state.city_drawn && state.grounded==4 && (state.path_moves&5)==5);
             }
@@ -2964,7 +2976,11 @@ int main(int argc,char **argv){
                 int heading=(state.heading+512)&4095;
                 memcpy(ram+address+offsetof(struct State,heading),&heading,4);
             }
-            if(t==57 && abs(((state.orbit_yaw+2048)&4095)-2048)<150)return 1;
+            // If the host wrote the turn after chase_camera ran, its first
+            // response is visible one sample later.
+            static int turn_lag;
+            if(t==57 || t==58)turn_lag|=abs(((state.orbit_yaw+2048)&4095)-2048)>=150;
+            if(t==58 && !turn_lag)return 1;
             if(t>=60){
                 // Repeat a clear reverse segment while the chase camera swings around.
                 int speed=-18,x=28*64,y=-28*64;

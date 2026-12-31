@@ -24,6 +24,16 @@ def prepare_cell(raw, links):
     points = list(struct.iter_unpack("<4h", raw[point_start:face_start]))
     faces = list(FACE.iter_unpack(raw[face_start:face_start + 14 * nf]))
     data = bytearray(raw)
+    # Spatially sorted face groups should also occupy nearby vertex ranges.
+    # Shared positions keep one ID, including positions on group boundaries.
+    ordered = dict.fromkeys(v for face in faces for v in face[:3])
+    ordered.update(dict.fromkeys(range(np)))
+    order = list(ordered)
+    ids = {v:i for i,v in enumerate(order)}
+    points = [points[v] for v in order]
+    faces = [tuple(ids[v] for v in face[:3])+face[3:] for face in faces]
+    for i,point in enumerate(points):
+        struct.pack_into("<4h",data,point_start+8*i,*point)
     # Keep the road, shoreline, and cell borders exact across LOD boundaries.
     # Cluster small decorative triangles onto existing placed vertices.
     locked={v for face in faces if face[9] in (45,54,58,59,250,252) or

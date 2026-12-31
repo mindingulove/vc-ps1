@@ -12,6 +12,9 @@ static void draw_occupant(int owner,const MATRIX *car,int z_offset,int mercedes)
     configure_view(&seat);
     struct Mesh mesh={driver_points,owner==run.vehicle_model?driver_faces:npc_driver_faces,COUNT(driver_points),COUNT(driver_faces)};
     if(mercedes==2)mesh.faces=npc_driver_faces;
+    if(!run.on_foot && abs(run.speed)>=12 && car->t[2]>4*UNIT)
+        mesh=(struct Mesh){moving_driver_points,owner==run.vehicle_model && mercedes!=2?moving_driver_faces:moving_npc_driver_faces,
+                           COUNT(moving_driver_points),COUNT(moving_driver_faces)};
     if(mercedes==1)mesh=(struct Mesh){mercedes_seated_points,mercedes_seated_faces,COUNT(mercedes_seated_points),COUNT(mercedes_seated_faces)};
     project_batch(mesh.points,screen,mesh.points_n);
     if(projected_depth_safe(screen,mesh.points_n,NEAR_PLANE))
@@ -498,7 +501,9 @@ static void street_people(void){
         configure_view(&m);
         if(i<2){
             int owner=traffic_models[i],pending=ambient_request[owner];
-            int range=(previous_traffic&(1u<<i)?39:45)*UNIT;
+            int range=(!run.on_foot && abs(run.speed)>=12?32:45)-
+                      ((previous_traffic&(1u<<i))?6:0);
+            range*=UNIT;
             if(pending>=0 || dx*dx+dy*dy>=range*range){
                 int side=(dx*c-dy*s)>>12,forward=(dx*s+dy*c)>>12;
                 if(draw_traffic_sprite(owner,pending>=0?pending:handling_id(owner),side,forward)){
@@ -509,7 +514,9 @@ static void street_people(void){
         }
         if(i>=2 && !fall && !punch_weight && m.t[2]>2*UNIT && fx_count<COUNT(fx_packets)){
             int slot=i-2;
-            int range=((previous_sprites&(1u<<slot))?18:20)*UNIT;
+            int range=(!run.on_foot && abs(run.speed)>=12?14:20)-
+                      ((previous_sprites&(1u<<slot))?2:0);
+            range*=UNIT;
             if(dx*dx+dy*dy>=range*range){
                 int side=(dx*c-dy*s)>>12,forward=(dx*s+dy*c)>>12;
                 if(draw_ped_sprite(driver?0:variant,pose,side,forward)){
@@ -531,7 +538,7 @@ static void street_people(void){
             if(!full_fits)retry_full[i]=run.frames+8;
             if(!was_active[i] && full_fits)retry_full[i]=0;
             int was_near=was_active[i] && (run.traffic_near&(1<<i));
-            int range=(lower_detail?12:20)+(was_near?3:0);
+            int range=(!run.on_foot && abs(run.speed)>=12?8:lower_detail?12:20)+(was_near?3:0);
             if(traffic_lod[owner].np && (!full_fits || (int)(retry_full[i]-run.frames)>0 || (m.t[2]>range*UNIT &&
                !beside_player(x-px,y-py,z,6*UNIT)))){
                 rolling=(struct WheelPose){0,m,wheel_angle[i],wheel_angle[i],0,0,owner};

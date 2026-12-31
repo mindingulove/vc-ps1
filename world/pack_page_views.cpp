@@ -27,7 +27,7 @@ static int palette_index(const uint8_t *rgb,const uint16_t *palette){
     return best;
 }
 
-static bool bake(uint8_t *page,int n,int f,Vertex *box){
+static bool bake(uint8_t *page,int n,int f,Vertex *box,bool shell=false){
     const auto *vertices=reinterpret_cast<const Vertex*>(page+2600);
     const auto *faces=reinterpret_cast<const Face*>(vertices+n);
     // An opaque baked box cannot represent a standalone translucent overlay.
@@ -47,7 +47,7 @@ static bool bake(uint8_t *page,int n,int f,Vertex *box){
         double a4=4*std::atan2(y,x);
         sx+=length*std::cos(a4);sy+=length*std::sin(a4);vertical+=length;
     }
-    if(vertical<total*.25 || vertical==0)return false;
+    if(!shell && (vertical<total*.25 || vertical==0))return false;
     float angle=std::atan2(sy,sx)/4,cs=std::cos(angle),sn=std::sin(angle);
     Point lo={1e8f,1e8f,1e8f},hi={-1e8f,-1e8f,-1e8f};
     std::vector<Point> local(n);
@@ -58,7 +58,9 @@ static bool bake(uint8_t *page,int n,int f,Vertex *box){
         lo={std::min(lo.x,p.x),std::min(lo.y,p.y),std::min(lo.z,p.z)};
         hi={std::max(hi.x,p.x),std::max(hi.y,p.y),std::max(hi.z,p.z)};
     }
-    if(hi.x-lo.x<32 || hi.y-lo.y<32 || hi.z-lo.z<192)return false;
+    if(!shell && (hi.x-lo.x<32 || hi.y-lo.y<32 || hi.z-lo.z<192))return false;
+    // Give planar meshes a coordinate basis even on a zero-thickness axis.
+    hi.x=std::max(hi.x,lo.x+4);hi.y=std::max(hi.y,lo.y+4);hi.z=std::max(hi.z,lo.z+4);
     for(int k=0;k<8;k++){
         float u=k&1?hi.x:lo.x,v=k&2?hi.y:lo.y;
         long x=std::lround(u*cs-v*sn),y=std::lround(u*sn+v*cs);
@@ -360,7 +362,8 @@ static bool pack_model_lod(uint8_t *page,int n,int f){
 
 int main(){
     FILE *src=std::fopen("build/disc/BLDNEAR.BIN","rb"),*dst=std::fopen("build/disc/building-drive.bin","wb");
-    if(!src || !dst)return 1;
+    FILE *views=std::fopen("build/disc/page-drive-views.raw","wb");
+    if(!src || !dst || !views)return 1;
     alignas(4) std::array<uint8_t,12*2048> page{};int added=0,models=0,pages=0,discarded=0;
     unsigned max_geometry=0;
     while(std::fread(page.data(),1,8,src)==8){
@@ -373,6 +376,15 @@ int main(){
         for(unsigned j=0;j<header[1];j++)
             for(auto index:faces[j].v)if(index>=header[0])return 5;
         Vertex box[8];
+        // The low mesh keeps the placed geometry. Its five projections can
+        // also describe open walls and terrain that cannot use a solid box.
+        alignas(4) auto copy=page;
+        std::array<uint8_t,576> view{};
+        if(header[1]>=90 && !(header[3]&0x2000) && bake(copy.data(),header[0],header[1],box,true)){
+            std::memcpy(view.data(),box,64);
+            std::memcpy(view.data()+64,copy.data()+2088,512);
+        }
+        if(std::fwrite(view.data(),1,view.size(),views)!=view.size())return 3;
         if(!(header[3]&0x2000) && !existing && header[1]>=64 && end+sizeof(box)<=bytes && bake(page.data(),header[0],header[1],box)){
             header[3]|=0x8000;std::memcpy(page.data(),header,8);
             std::memcpy(page.data()+end,box,sizeof(box));added++;
@@ -397,7 +409,7 @@ int main(){
         max_geometry=std::max(max_geometry,geometry);
         if(std::fwrite(page.data(),1,bytes,dst)!=bytes)return 3;
     }
-    if(std::ferror(src) || std::fclose(dst))return 4;
+    if(std::ferror(src) || std::fclose(dst) || std::fclose(views))return 4;
     FILE *limits=std::fopen("build/disc/building_geometry.h","w");
     if(!limits)return 6;
     std::fprintf(limits,"#define BUILDING_GEOMETRY_WORDS %u\n",(max_geometry+3)/4);

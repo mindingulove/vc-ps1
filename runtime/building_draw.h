@@ -137,7 +137,7 @@ static unsigned skyline_detail_replaced;
 static unsigned char previous_driving_lod[COUNT(driving_lods)];
 
 static void select_driving_lods(unsigned *slots){
-    if(run.on_foot || !run.speed || heavy_frames<6)return;
+    if(run.on_foot || abs(run.speed)<8)return;
     for(int i=0;i<BUILDING_SLOTS;i++){
         const struct BuildingPage *p=building_pages+i;
         if(!p->valid || p->placement>=COUNT(driving_lod_index))continue;
@@ -146,7 +146,7 @@ static void select_driving_lods(unsigned *slots){
         const typeof(driving_lods[0]) *h=driving_lods+id;
         // The skyline has walls only. Keep the original mesh from high views.
         if(eye_height>(h->base+10)*UNIT || eye_height>=(h->roof-2)*UNIT)continue;
-        int radius=previous_driving_lod[id]?15:19;
+        int radius=previous_driving_lod[id]?9:13;
         if(building_detail_distance(h->x0,h->y0,h->x1,h->y1)>=radius*radius)
             slots[id]|=1u<<i;
     }
@@ -323,6 +323,7 @@ static int draw_landmark(unsigned k){
     resident_landmarks|=1u<<k;
     if(!visible_bounds(l->x0,l->y0,l->x1,l->y1,128*UNIT))return 0;
     int range=building_detail_range((l->x1-l->x0)>>6,(l->y1-l->y0)>>6);
+    if(!run.on_foot && abs(run.speed)>=8)range=20;
     if(full_landmarks&(1u<<k))range+=4;
     if(building_detail_distance(l->x0>>6,l->y0>>6,l->x1>>6,l->y1>>6)<=range*range){
         full_landmarks|=1u<<k;return 0;
@@ -375,11 +376,25 @@ static int interior_bias(unsigned placement){
     }
     return 0;
 }
+// The projected bounds guarantee that all three corners fit a GPU primitive.
+static void draw_driving_shell(const struct Mesh *mesh){
+    struct RigidStyle style=shell_style[active_building_slot];
+    for(int i=0;i<mesh->faces_n && used<packet_limit;i++){
+        const struct Face *face=mesh->faces+i;
+        int ia=face->ids[0],ib=face->ids[1],ic=face->ids[2];
+        const struct Screen *a=screen+ia,*b=screen+ib,*c=screen+ic;
+        if(outside_view(a,b,c))continue;
+        int z=face_bucket(a->depth+b->depth+c->depth);
+        if(face->tex==DRIVE_COVER && building_above_cover)z=BUCKETS-8;
+        if(z<vehicle_floor_bucket && below_car(mesh->points+ia,mesh->points+ib,mesh->points+ic))z=vehicle_floor_bucket;
+        textured_uv(packets+used++,z,a,b,c,face->uv,style,street_shade,0,0);
+    }
+}
 static void draw_buildings(void){
     run.building_pages=run.backdrop=0;
     unsigned draw_mask[2]={0,0},coarse_mask=0,box_mask=0;
     int detail_cost[BUILDING_SLOTS]={0},dense_faces=0,dense_pages=0;
-    int moving_under_load=!run.on_foot && run.speed && heavy_frames>=6;
+    int driving=!run.on_foot && abs(run.speed)>=8;
     for(int i=0;i<BUILDING_SLOTS;i++){
         struct BuildingPage *p=building_pages+i;
         if(!p->valid || (skyline_detail_replaced&(1u<<i)) || (resident_landmarks&p->landmark))continue;
@@ -418,9 +433,11 @@ static void draw_buildings(void){
             }
         }
         int range=building_detail_range(r->x1-r->x0,r->y1-r->y0);
-        if(moving_under_load && p->has_proxy && !p->lod.faces_n &&
+        if(driving && p->has_proxy && !p->lod.faces_n &&
            !p->shoreline && !p->foliage && p->cover_height==32767)range=24;
         // Keep a loaded facade for a few extra metres on departure.
+        if(driving && p->driving_mesh)range=8;
+        else if(driving && p->lod.faces_n && !p->shoreline && !p->foliage && p->cover_height==32767)range=14;
         if(p->full_view)range+=4;
         int far=distance>range*range;
         if(far && p->has_proxy && !p->lod.faces_n){
@@ -440,7 +457,7 @@ static void draw_buildings(void){
         // Keep setbacks, wings and roof geometry while the building spans
         // much of the view. Reserve the flat bake for small distant pages.
         int span=bound((r->x1-r->x0)+(r->y1-r->y0)+(p->top-p->bottom),32,120);
-        if(moving_under_load && !p->foliage && range<=28)span=range;
+        if(driving && !p->foliage && range<=28)span=range;
         if(far && p->has_proxy && !p->shoreline && distance>span*span)box_mask|=1u<<i;
         if(!p->foliage && !p->shoreline && far)
             coarse_mask|=1u<<i;
@@ -448,9 +465,9 @@ static void draw_buildings(void){
     // Several district-sized pages can share a street. Spend the full-detail
     // budget on the nearest ones and draw the indexed models for the rest.
     // While driving through a dense block, keep the closest facade detailed
-    // and use the other buildings' own indexed LODs when frames run long.
-    int face_budget=moving_under_load?700:1600;
-    int protected_pages=moving_under_load?1:3;
+    // and use the other buildings' own indexed LODs while moving.
+    int face_budget=driving?700:1600;
+    int protected_pages=driving?1:3;
     while(dense_faces>face_budget && dense_pages>protected_pages){
         int farthest=-1;
         for(int i=0;i<BUILDING_SLOTS;i++)
@@ -487,11 +504,18 @@ static void draw_buildings(void){
             building_floor_z=support_ceiling-r->oz*UNIT;
             if(model){
                 configure_view(&m);
-                project(p->lod.points,screen,p->lod.points_n);
+                if(p->driving_mesh)project_batch(p->lod.points,screen,p->lod.points_n);
+                else project(p->lod.points,screen,p->lod.points_n);
                 if(projected_depth_safe(screen,p->lod.points_n,NEAR_PLANE)){
-                    classify_world_points(0,p->lod.points_n);
-                    draw_far_world(&p->lod,0,p->lod.faces_n,0,0);
-                }else draw_mesh_faces(&p->lod,0,0,0,p->lod.faces_n,0);
+                    if(p->driving_mesh)draw_driving_shell(&p->lod);
+                    else{
+                        classify_world_points(0,p->lod.points_n);
+                        draw_far_world(&p->lod,0,p->lod.faces_n,0,0);
+                    }
+                }else{
+                    if(p->driving_mesh)project(p->lod.points,screen,p->lod.points_n);
+                    draw_mesh_faces(&p->lod,0,0,0,p->lod.faces_n,0);
+                }
             }else if(proxy)draw_box_view(p->proxy,&m,56);
             else if(p->leaves_only && p->mesh.faces_n<=128){
                 configure_view(&m);rigid_actor=1;render_mesh(&p->mesh,0);rigid_actor=0;

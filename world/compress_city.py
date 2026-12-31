@@ -78,3 +78,23 @@ limits=("static const unsigned char city_row_slots[][3]={"+",".join(row_slots)+"
         f"#define CITY_GROUP_STORAGE {offsets[-1]}\nstatic const unsigned short city_group_offsets[]={{"
         + ",".join(map(str,offsets))+"};\n")
 (out / "city_cd.h").write_text(limits+header)
+
+# Sea around the perimeter occupies most of several rows. Store only the
+# interval between the first and last land vertex, keeping interior sea holes.
+rows = []
+heights = []
+for line in (out / "city_land.h").read_text().splitlines():
+    if not line.startswith("{"):
+        continue
+    row = list(map(int, re.findall(r"-?\d+", line)))
+    land = [i for i, z in enumerate(row) if z != -32768]
+    start, end = (land[0], land[-1]+1) if land else (0, 0)
+    rows.append((len(heights), start, end))
+    heights.extend(row[start:end])
+assert len(rows) == field("H") and max(r[2] for r in rows) <= 255 and len(heights) < 65536
+with (out / "land_rows.h").open("w") as h:
+    print("static const short land_heights[]={"+",".join(map(str, heights))+"};", file=h)
+    print("static const struct LandRow {unsigned short offset; unsigned char start,end;} land_rows[]={", file=h)
+    for row in rows:
+        print("{%d,%d,%d}," % row, file=h)
+    print("};", file=h)

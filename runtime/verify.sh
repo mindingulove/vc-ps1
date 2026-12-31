@@ -21,6 +21,11 @@ export VC_IMPACT=$(symbol impacted_cars) VC_PED_BODY=$(symbol ped_bodies) VC_TRA
 export VC_TRAFFIC_SPRITES=$(symbol traffic_sprite_mask)
 export VC_AMBIENT_REQUEST=$(symbol ambient_request)
 export VC_CRASH_DAMAGE=$(symbol crash_damage) VC_ROSTER_REQUEST=$(symbol roster_requested) VC_ROSTER_IDS=$(symbol roster_ids) VC_SIREN=$(symbol player_siren)
+if [ "${1:-}" = moving-20 ]; then
+    VC_CURB_TEST=city-drive VC_CHECK_MOVING_FPS=20 replay
+    VC_CURB_TEST=north-stream-drive VC_CHECK_MOVING_FPS=20 replay
+    exit
+fi
 if [ "${1:-}" = moving-fps ]; then
     VC_CURB_TEST=city-drive VC_CHECK_MOVING_FPS=1 replay
     exit
