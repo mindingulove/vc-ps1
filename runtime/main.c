@@ -1683,7 +1683,9 @@ static int draw_city_ground(int px,int py){
             int radius=cell->has_deck?96:68;
             if(rx*rx+ry*ry>radius*radius*UNIT*UNIT)continue;
         }
-        int overlay= corridor && x<84*UNIT && x+4096>8*UNIT && y<128*UNIT && y+4096> -38*UNIT;
+        // The first road mesh ends partway through the cell south of Y=0.
+        // Keep that streamed cell visible for the rest of the block.
+        int overlay= corridor && x<84*UNIT && x+4096>8*UNIT && y<128*UNIT && y>=0;
         if(overlay && (!night || cell->neon_start<0))continue;
         int ahead=(dx*cam_s+dy*cam_c)>>12,side=(dx*cam_c-dy*cam_s)>>12;
         if(ahead< -2900 || ahead>8500 || abs(side)>ahead+4800)continue;
@@ -1915,6 +1917,13 @@ static void init(void) {
     has_arrivals=CdSearchFile(&arrival_file,"\\ARRIVALS.BIN;1")!=0;
     if(run.title_row==2)restore_game(saved);
     else if(run.story_step){movie_queue=7;run.x=INTRO_X;run.y=INTRO_Y;chassis_height=INTRO_Z+40;suspension_ready=0;}
+    else{
+        // Read the starting cell before either chase-camera direction is available.
+        for(int pass=0;pass<2;pass++){
+            city_tick(pass,run.x,run.y,run.heading,0,-1);
+            if(loading_slot>=0)diag_sync(0,0);
+        }
+    }
     boot_stage("09 STARTING DRIVE");
 
 }

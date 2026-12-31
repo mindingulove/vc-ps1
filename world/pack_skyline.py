@@ -63,10 +63,10 @@ for placement, view in zip(ids, views):
     # Broad, low district meshes include streets and open courtyards.
     # A solid box cannot stand in for these from inside the district.
     owner = placement if height>=12 and not name.startswith("starblocks") else 0x7fff
-    if crossings.crosses(box):
+    if crossings.crosses(box, opposite_only=True):
         # A district-sized rectangle can put a wall across a through street.
         # Crop the existing elevations to the occupied parts of the footprint.
-        parts = list(crossings.parts(placement, box))
+        parts = list(crossings.parts(placement, box, opposite_only=True))
         if parts:
             atlas_sprite = len(sprites)
             sprites.append(sides)
@@ -81,6 +81,27 @@ for placement, view in zip(ids, views):
                             max(1, round(depth*(hi[1]-lo[1])/2)),
                             round(height), owner&127, angle, owner>>7))
         continue
+    # A corner street can separate several wings. Keep each occupied footprint
+    # and its own roof height, reusing the same atlas slot as the original box.
+    corner_parts = []
+    if owner != 0x7fff and crossings.crosses(box):
+        corner_parts = list(crossings.parts(placement, box, with_roof=True))
+        if len(corner_parts) < 2:
+            corner_parts = []
+
+    def store_corner_parts(sprite):
+        for lo, hi, roof in corner_parts:
+            middle = (lo+hi)/2
+            pos = box[0] + middle[0]*axes[0] + middle[1]*axes[1]
+            uv0 = np.clip(np.floor(lo*8).astype(int), 0, 7)
+            uv1 = np.clip(np.ceil(hi*8).astype(int)-1, 0, 7)
+            upper = max(0, min(7, math.floor((box[4,2]-roof)*8/height)))
+            region = 0x4000 | len(regions) | (sprite & 0x8000)
+            regions.append((sprite & 0x7fff, uv0[1], uv1[1], uv0[0], uv1[0], upper, 7))
+            records.append((round(pos[0]), round(pos[1]), round(center[2]), region,
+                            max(1, round(width*(hi[0]-lo[0])/2)), max(1, round(depth*(hi[1]-lo[1])/2)),
+                            max(1, round(roof)-round(center[2])), owner&127, angle, owner>>7))
+
     masks = [np.asarray(face)[:, :, 3] >= 96 for face in facades]
     # A penthouse on a medium-rise hotel can be as recessed as a tower.
     # Measure the upper silhouette in metres before choosing a flat box.
@@ -107,12 +128,15 @@ for placement, view in zip(ids, views):
                 bands.append((top, top+4, intervals))
         atlas_sprite = len(sprites)
         sprites.append(sides)
+        if corner_parts:
+            store_corner_parts(atlas_sprite)
+            continue
         for top, bottom, (v, u) in bands:
             pos = box[0] + axes[0]*(sum(u)/64) + axes[1]*(sum(v)/64)
-            sprite = 0x4000 | len(regions)
-            regions.append((atlas_sprite,v[0]//4,(v[1]-1)//4,u[0]//4,(u[1]-1)//4,top//4,(bottom-1)//4))
             base = round(center[2] + height*(32-bottom)/32)
             roof = round(center[2] + height*(32-top)/32)
+            sprite = 0x4000 | len(regions)
+            regions.append((atlas_sprite,v[0]//4,(v[1]-1)//4,u[0]//4,(u[1]-1)//4,top//4,(bottom-1)//4))
             records.append((round(pos[0]), round(pos[1]), base, sprite,
                             max(1,round(width*(u[1]-u[0])/64)),
                             max(1,round(depth*(v[1]-v[0])/64)), roof-base, owner&127, angle, owner>>7))
@@ -128,6 +152,9 @@ for placement, view in zip(ids, views):
     else:
         sprite = models[name] = len(sprites)
         sprites.append(sides)
+    if corner_parts:
+        store_corner_parts(sprite)
+        continue
     records.append((round(center[0]), round(center[1]), round(center[2]), sprite,
                     round(width / 2), round(depth / 2), round(height), owner&127, angle, owner>>7))
 # The open construction floors, scaffold and excavated ground need a shared

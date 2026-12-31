@@ -16,6 +16,8 @@ From this repository, pass the game folder containing `models/gta3.img`, `data`,
 sh runtime/build_from_game.sh "/path/to/Grand Theft Auto Vice City"
 ```
 
+This command includes the whole-city map import. It reads every placement file listed in the PC game's `data/default.dat` and `data/gta_vc.dat`, creates `build/world/Vice City.blend`, and packs the citywide exterior streets into the PS1 disc. The Blender scene also retains the interior, night, and distance-model collections.
+
 The first build needs internet access for pinned DragonFF, Meshoptimizer, mkpsxiso, PSn00bSDK and Python dependencies. Allow several GB for local build files. Set `BLENDER` if Blender lives outside `/Applications/Blender.app`. The command imports the PC game, generates the Blender scenes, builds the PS1 executable, packs the disc, and checks the packaged files. Output is under `build/disc/`.
 
 Open **`build/disc/ocean.cue`** in a PS1 emulator, keeping `ocean.bin` alongside it. The default build targets emulator boot. For a developer checkout with SDL2 and the PCSX-ReARMed libretro core installed under `.deps/`, `sh runtime/play.sh` starts the bundled Mac frontend. ![Vice City PS1 main menu](docs/screenshots/title-menu.png)
@@ -93,7 +95,6 @@ The authoring scene is `build/world/Vice City.blend`. District collections conta
 To regenerate the city from an installed copy of classic Vice City, run these commands from this directory with `GAME_DIR` pointing to the game folder containing `data` and `models`.
 
 ```sh
-python3 runtime/export_radio.py "$GAME_DIR"
 python3 world/import_map.py "$GAME_DIR" build/world/vice-city.db
 uv run --script world/textures.py build/world/vice-city.db build/world/textures
 /Applications/Blender.app/Contents/MacOS/Blender -b --factory-startup --python-exit-code 1 -P world/build_scene.py

@@ -1,6 +1,6 @@
 """Find separate building footprints when a distant proxy spans an open road."""
 import numpy as np
-from shapely import LineString, STRtree, buffer, polygons, union_all
+from shapely import LineString, STRtree, buffer, intersects_xy, polygons, union_all
 
 
 class RoadCrossings:
@@ -21,20 +21,22 @@ class RoadCrossings:
                               dtype=[("points", "<f4", (3, 3)), ("uv", "<f4", (3, 2)),
                                      ("image", "<u4"), ("color", "u1", 4)])
 
-    def crosses(self, box):
-        for opposite in (((0, 2), (1, 3)), ((0, 1), (2, 3))):
-            for a, b in opposite:
-                edge = LineString([box[a, :2], box[b, :2]])
-                candidates = self.index.query(edge, predicate="intersects")
-                hits = candidates[(self.low[candidates] <= box[a, 2]) &
-                                  (self.high[candidates] >= box[a, 2])]
-                if union_all(self.roads[hits]).intersection(edge).length < 5:
-                    break
-            else:
-                return True
+    def crosses(self, box, *, opposite_only=False):
+        # A street entering and leaving at the same corner intersects adjacent
+        # sides. Its two crossings create a false facade just like a through road.
+        crossed = 0
+        for side, (a, b) in enumerate(((0, 2), (1, 3), (0, 1), (2, 3))):
+            edge = LineString([box[a, :2], box[b, :2]])
+            candidates = self.index.query(edge, predicate="intersects")
+            hits = candidates[(self.low[candidates] <= box[a, 2]) &
+                              (self.high[candidates] >= box[a, 2])]
+            if union_all(self.roads[hits]).intersection(edge).length >= 5:
+                if crossed & (1 << (side ^ 1)) or (crossed and not opposite_only):
+                    return True
+                crossed |= 1 << side
         return False
 
-    def parts(self, placement, box):
+    def parts(self, placement, box, *, opposite_only=False, with_roof=False):
         """Return fractional u/v bounds of elevated, connected geometry."""
         start, end = self.offsets[placement:placement + 2]
         points = self.mesh["points"][start:end]
@@ -49,5 +51,10 @@ class RoadCrossings:
             lo, hi = local.min(axis=0), local.max(axis=0)
             clipped = box[:4].copy()
             clipped[:, :2] = box[0, :2] + np.array([lo, [hi[0], lo[1]], [lo[0], hi[1]], hi]) @ axes
-            if not self.crosses(clipped):
-                yield lo, hi
+            if not self.crosses(clipped, opposite_only=opposite_only):
+                if with_roof:
+                    vertices = upper.reshape(-1, 3)
+                    inside = intersects_xy(part, vertices[:, 0], vertices[:, 1])
+                    yield lo, hi, vertices[inside, 2].max()
+                else:
+                    yield lo, hi

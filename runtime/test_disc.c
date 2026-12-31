@@ -1409,6 +1409,9 @@ int main(int argc,char **argv){
             {"quay988",-1043.33,988.50,0,400,320},{"jetty916",-1044.63,915.78,510,0},
             {"bridge775",-1010.91,775.50,2950,500,168},{"pier938",140.56,937.81,2890,-360,168},
             {"skyline907",62.11,907.17,2670,0},
+            {"start-road-rear",28,-28,220,1828,96},
+            {"deco-west328",-10.28,328.22,3130,-20},{"deco-west332",-23,332.23,3180,0},
+            {"deco-north534",-0.22,534.25,350,-55,-65},{"deco-north542",6.22,542.86,350,-40,-65},
             {"frontage-orbit749",273.31,749.59,3450,0,-50},
             {"ocean-grass94",62.97,94.03,2180,-1300,100},
             {"ocean-lines15",36.41,15.25,170,0,90},
@@ -1473,9 +1476,14 @@ int main(int argc,char **argv){
                 }
                 if(t==376){
                     puts("Completed two night camera orbits at the Ocean Drive intersection");
-                    return !(state.building_pages+state.backdrop);
+                    // The final heading can show only the skyline under pressure.
+                    // verify.sh checks the facade pixels captured on both turns.
+                    return first_building<0;
                 }
                 continue;
+            }
+            if(t==5 && !strcmp(variant,"start-road-rear")){
+                snapshot="build/disc/start-road-boot.ppm";want_capture=1;
             }
             if(t==115){snprintf(path,sizeof(path),"build/disc/%s.ppm",variant);snapshot=path;want_capture=1;}
             if(!strcmp(variant,"highway-drive") && t>=120){
