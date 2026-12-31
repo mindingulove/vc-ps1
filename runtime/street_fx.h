@@ -219,7 +219,7 @@ static void headlight_beams(int owner,int x,int y,int z,int sn,int cs){
 
 static void street_fx(int buttons){
     static int last;static unsigned last_burst;
-    int now=VSync(-1),dt=bound(now-last,1,6);last=now;fx_count=0;visible_signals=run.vehicle_lights=visible_reverse=0;
+    int now=VSync(-1),dt=bound(now-last,1,6);last=now;
     int slip=tyres_skidding();
     draw_tracks(slip,now);
     if(!run.on_foot && !(run.frames&1)){

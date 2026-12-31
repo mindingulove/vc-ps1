@@ -631,6 +631,8 @@ static void draw_player_vehicle(void){
     if(!run.vehicle_model){
         engine_effects(0,16);
         if(engine_hp[0])car_lights(0,traffic_eye[1],!run.on_foot && run.speed>=0 && (run.buttons&PAD_SQUARE),!run.on_foot && run.speed<0,0);
+        // Lamp sprites use a separate arena but also link into the ordering table.
+        if(fx_count)drawing_first_car=0;
         rolling=(struct WheelPose){wheels,car_view,run.front_roll,run.rear_roll,wheel_steer,1,run.vehicle_model};
         render_mesh(&hero,0);
         rolling.layout=0;

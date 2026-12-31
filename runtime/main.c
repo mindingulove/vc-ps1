@@ -1062,7 +1062,11 @@ static struct Corner edge_crossing(struct Corner a,struct Corner b) {
 // The car body occupies a contiguous packet span. Keep its first and last
 // command in each depth bucket so the next frame can splice in fresh scenery.
 struct BodyBucket {short head,tail;};
-static struct BodyBucket body_buckets[128];
+static union {
+    struct BodyBucket chains[160];
+    uint32_t heads[160];
+} body_links;
+static int drawing_first_car;
 static int body_low,body_high;
 // NCLIP computes the signed screen area from three packed GTE coordinates.
 static inline int screen_area(const struct Screen *a,const struct Screen *b,const struct Screen *c){
@@ -1298,12 +1302,38 @@ static void draw_mesh_faces(const struct Mesh *mesh,int ground,int chase,int fir
     }
 }
 
+// The wheel mesh uses only opaque textured faces. Its enclosing car box
+// already guarantees safe PS1 primitive extents, including offscreen edges.
+static void draw_chase_wheels(void){
+    project_wheel_points(chase_points,project_batch);
+    for(int i=0;i<(int)COUNT(chase_lod_faces) && used<packet_limit;i++){
+        const struct Face *f=chase_lod_faces+i;
+        const struct Screen *a=screen+f->ids[0],*b=screen+f->ids[1],*c=screen+f->ids[2];
+        if(screen_area(a,b,c)>=0)continue;
+        int bucket=face_bucket(a->depth+b->depth+c->depth);
+        textured_uv(packets+used++,bucket,a,b,c,f->uv,rigid_styles[f->tex],f->shade*street_shade>>7,0,0);
+    }
+}
+
 static int draw_cached_body(int chase){
     static struct Screen previous[8];
-    static int previous_start,previous_damage,previous_light,previous_chase;
-    if(!car_bounds_safe())return 0;
+    static int previous_start,previous_damage,previous_light,previous_chase,previous_first;
+    // The starter body is smaller than the fleet-wide safety box. Test only
+    // its actual rigid bounds for packet reuse, with margin for dents and wheels.
+    static const struct Point box[8]={
+        {-96,-182,-56,0},{96,-182,-56,0},{-96,190,-56,0},{96,190,-56,0},
+        {-96,-182,60,0},{96,-182,60,0},{-96,190,60,0},{96,190,60,0}
+    };
+    if(run.dented || crash_damage[rolling.owner].missing){
+        if(!car_bounds_safe())return 0;
+    }else{
+        configure_view(&rolling.view);
+        project_batch(box,RENDER_SCRATCH->corners,8);
+        if(!projected_depth_safe(RENDER_SCRATCH->corners,8,NEAR_PLANE))return 0;
+    }
     struct Screen *corners=RENDER_SCRATCH->corners;
-    int reuse=body_cache_frame==run.frames-1 && previous_start==used &&
+    int first=drawing_first_car && used==0;
+    int reuse=first==previous_first && body_cache_frame==run.frames-1 && previous_start==used &&
         previous_damage==run.dented && previous_light==street_shade && previous_chase==chase &&
         body_cache_end<=packet_limit;
     int z0=2048,z1=0;
@@ -1314,10 +1344,13 @@ static int draw_cached_body(int chase){
            abs(corners[i].depth-previous[i].depth)>4)reuse=0;
     }
     int low=bound((z0-16)/4,0,NEAR_BUCKETS-1),high=bound((z1+16)/4,0,NEAR_BUCKETS-1);
-    if(z1+16>=4*NEAR_BUCKETS || high-low>=(int)COUNT(body_buckets))return 0;
-    if(reuse){
+    if(z1+16>=4*NEAR_BUCKETS || high-low>=(int)COUNT(body_links.chains))return 0;
+    if(reuse && first){
+        memcpy(order+body_low,body_links.heads,(body_high-body_low+1)*sizeof(*order));
+        used=body_cache_end;
+    }else if(reuse){
         for(int k=body_low;k<=body_high;k++){
-            struct BodyBucket chain=body_buckets[k-body_low];
+            struct BodyBucket chain=body_links.chains[k-body_low];
             if(chain.tail<0)continue;
             uint32_t *tail=packets[chain.tail].window.code;
             *tail=(8u<<24)|getaddr(order+k);
@@ -1325,7 +1358,7 @@ static int draw_cached_body(int chase){
         }
         used=body_cache_end;
     }else{
-        previous_start=used;previous_damage=run.dented;previous_light=street_shade;previous_chase=chase;
+        previous_first=first;previous_start=used;previous_damage=run.dented;previous_light=street_shade;previous_chase=chase;
         memcpy(previous,corners,sizeof(previous));
         configure_view(&rolling.view);project_batch(body_points,screen,wheels[0].first);
         body_low=low;body_high=high;
@@ -1341,8 +1374,11 @@ static int draw_cached_body(int chase){
         // inside the newly emitted body span; reconnect the tail on replay.
         unsigned begin=(uintptr_t)(packets+previous_start)&0xffffff;
         unsigned end=(uintptr_t)(packets+used)&0xffffff;
-        for(int k=body_low;k<=body_high;k++){
-            struct BodyBucket *chain=body_buckets+(k-body_low);
+        // With an empty ordering table all tails already point to the preceding
+        // bucket. Later scene submissions prepend commands without changing them.
+        if(first)memcpy(body_links.heads,order+body_low,(body_high-body_low+1)*sizeof(*order));
+        else for(int k=body_low;k<=body_high;k++){
+            struct BodyBucket *chain=body_links.chains+(k-body_low);
             unsigned addr=getaddr(order+k);
             chain->tail=-1;
             if(addr<begin || addr>=end)continue;
@@ -1372,6 +1408,8 @@ static int draw_cached_body(int chase){
                 draw_mesh_faces(&hero,0,0,first,end,0);
             }
         }
+    }else if(rolling.player && !run.on_foot && !run.dented && abs(run.speed)>=12 && view_c>3784 && resolved_distance>=320){
+        draw_chase_wheels();
     }else{
         project_wheel_points(body_points,project_batch);
         draw_rigid_faces(&hero,all_car_faces+w->start,w->count,1,0,0);
@@ -1382,18 +1420,6 @@ static int draw_cached_body(int chase){
 static void render_mesh(const struct Mesh *mesh,int ground) {
     int chase=abs(run.body_roll)<24 && mesh->points==car_points && !run.dented && !run.on_foot && !view_s && view_c==4096 &&
               resolved_distance>=320 && abs(roll_q12)<384 && abs(pitch_q12)<384;
-    if(mesh==&hero && rolling.layout==wheels && rolling.player && !run.on_foot && !run.dented &&
-       abs(run.speed)>=12 && view_c>3784 && resolved_distance>=320 &&
-       !crash_damage[rolling.owner].missing && car_bounds_safe()){
-        static const struct Mesh medium={chase_points,chase_lod_faces,COUNT(chase_points),COUNT(chase_lod_faces)};
-        project_wheels(chase_points,project_batch);
-        const MATRIX *v=&rolling.view;
-        int eye[3];
-        for(int k=0;k<3;k++)eye[k]=-(v->m[0][k]*v->t[0]+v->m[1][k]*v->t[1]+v->m[2][k]*v->t[2])>>12;
-        int rear=abs(eye[0])<124 && eye[1]>-596 && eye[1]<-244 && eye[2]>24 && eye[2]<356;
-        draw_rigid_faces(&medium,0,rear?CHASE_REAR_FACES:medium.faces_n,1,0,0);
-        return;
-    }
     if(mesh==&hero && rolling.layout==wheels && draw_cached_body(chase))return;
     int face_count=chase?(int)COUNT(rear_faces):mesh->faces_n;
     int north=(uintptr_t)mesh>=(uintptr_t)north_meshes && (uintptr_t)mesh<(uintptr_t)(north_meshes+COUNT(north_meshes));
@@ -1626,6 +1652,11 @@ static void render_world_mesh(const struct Mesh *m,const MATRIX *view,const stru
     if(terrain && !run.on_foot && far_depth<4*vehicle_floor_bucket)far_depth=4*vehicle_floor_bucket;
     // Streamed neon follows the daytime mesh. Only the boundary group
     // can contain both after per-group LOD reordering.
+    int fine_depth=far_depth;
+    if(building && !(building->driving_mesh && m==&building->lod)){
+        if(building->facade_sort)fine_depth=4000;
+        else if(near_bridge_deck || building->hotel_detail)fine_depth=32*UNIT;
+    }
     int first_group=neon_only?terrain->neon_start/FACES_PER_GROUP:0;
     if(terrain && !night && terrain->neon_start>=0)
         groups=(terrain->neon_start+FACES_PER_GROUP-1)/FACES_PER_GROUP;
@@ -1661,7 +1692,7 @@ static void render_world_mesh(const struct Mesh *m,const MATRIX *view,const stru
         if(!count)continue;
         // RTPT returns screen positions and unsigned depth for three vertices.
         // Near clipping and facade plane sorting also require camera-space XY.
-        if(min_z<=far_depth || (building && min_z<4000))batched=0;
+        if(min_z<=fine_depth)batched=0;
         if(b->first<first)first=b->first;
         if(b->last>last)last=b->last;
     }
@@ -2244,6 +2275,16 @@ int main(void) {
             view(0);
             prepare_parked_ground(run.on_foot?run.player_x:run.x,focus_y);
             int frame_limit=packet_limit;
+            // A stable first packet lets moving frames reuse the original car body.
+            // Parked terrain has its own cached prefix.
+            fx_count=visible_signals=run.vehicle_lights=visible_reverse=0;
+            int early_car=run.speed && !run.on_foot && !run.vehicle_model && roster_id<0 && !blast_tick[0];
+            if(early_car){
+                drawing_first_car=1;
+                draw_player_vehicle();
+                drawing_first_car=0;
+                configure_view(&world_view);
+            }
             if(!ground_prepared){
                 // Submit the distant ground and street silhouettes before traffic
                 // can consume the frame's packets during a camera turn.
@@ -2251,7 +2292,8 @@ int main(void) {
             }
             if(ground_prepared<2 && suppressed_skyline_pages)packet_limit=frame_limit-BUILDING_FALLBACK_PACKETS;
             street_fx(buttons);
-            if(!run.on_foot || (abs(run.player_x-run.x)<16*UNIT && abs(run.player_y-run.y)<16*UNIT)){
+            if(!early_car &&
+               (!run.on_foot || (abs(run.player_x-run.x)<16*UNIT && abs(run.player_y-run.y)<16*UNIT))){
                 int light=street_shade;
                 if(blast_tick[run.vehicle_model])street_shade=light/3;
                 draw_player_vehicle();

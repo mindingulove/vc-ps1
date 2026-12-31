@@ -227,6 +227,9 @@ static void draw_skyline(unsigned missing){
         if(close && !driving_slots[hotel]){
             unsigned loaded=0,parts=0,slots=0;
             if(owner==0x7fff)continue;
+            // An elevation on the edge of a bounding box can stand several metres
+            // out in the street. Inside that margin only placed geometry is reliable.
+            if(abs(across)<=(b->width+8)*4096 && abs(along)<=(b->depth+8)*4096)continue;
             for(unsigned slot=0;slot<BUILDING_SLOTS;slot++){
                 const struct BuildingPage *page=building_pages+slot;
                 if(page->valid && page->placement==owner){loaded++;parts=page->parts;slots|=1u<<slot;}
@@ -457,7 +460,6 @@ static void draw_buildings(void){
         // Keep setbacks, wings and roof geometry while the building spans
         // much of the view. Reserve the flat bake for small distant pages.
         int span=bound((r->x1-r->x0)+(r->y1-r->y0)+(p->top-p->bottom),32,120);
-        if(driving && !p->foliage && range<=28)span=range;
         if(far && p->has_proxy && !p->shoreline && distance>span*span)box_mask|=1u<<i;
         if(!p->foliage && !p->shoreline && far)
             coarse_mask|=1u<<i;

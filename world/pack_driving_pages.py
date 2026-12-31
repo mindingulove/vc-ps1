@@ -1,5 +1,5 @@
 # /// script
-# dependencies = ["numpy"]
+# dependencies = ["numpy", "Pillow>=10,<13"]
 # ///
 """Embed a second, textured driving mesh in the unused bits of page vertex indices."""
 import ctypes
@@ -7,6 +7,7 @@ from pathlib import Path
 import re
 import struct
 import numpy as np
+from PIL import Image, ImageDraw, ImageFilter
 
 out = Path(__file__).resolve().parents[1] / "build/disc"
 budget = int(re.search(r"WORDS (\d+)", (out / "building_geometry.h").read_text())[1])*4
@@ -17,8 +18,37 @@ simplify.argtypes = [ptr, ptr, size, ptr, size, size, ptr, size, ptr, size,
                      ptr, size, ctypes.c_float, ctypes.c_uint, ptr]
 face = np.dtype([("ids", "<u2", 3), ("uv", "u1", (3,2)), ("tex", "u1"), ("shade", "u1")])
 
-def driving_mesh(points, faces, box):
-    ids = faces["ids"].astype(int)
+def keeps_outline(xyz, source, reduced):
+    # Use the same view directions and tolerances as the original page LOD
+    # check. Test both coverage loss and newly filled recesses.
+    for horizontal, vertical in ((0,2), (1,2), (3,2), (4,2), (0,1)):
+        x = xyz[:,horizontal] if horizontal < 3 else xyz[:,0] + (1 if horizontal == 3 else -1)*xyz[:,1]
+        projected = np.column_stack((x, xyz[:,vertical]))
+        extent = np.ptp(projected, axis=0)
+        if np.any(extent == 0):
+            continue
+        # Sample cell centers on a 32-pixel grid. Rasterizing at 8x
+        # avoids treating every edge-on triangle as a one-cell-wide wall.
+        xy = np.rint((projected - projected.min(axis=0)) * 256 / extent.max()).astype(int)
+        corners = list(map(tuple, xy.tolist()))
+        masks = []
+        for triangles in (source, reduced):
+            mask = Image.new("L", (256,256))
+            draw = ImageDraw.Draw(mask)
+            for a,b,c in triangles:
+                draw.polygon((corners[a],corners[b],corners[c]), fill=255)
+            masks.append(Image.fromarray(np.asarray(mask)[4::8,4::8]))
+        before, after = [np.asarray(m) != 0 for m in masks]
+        area = np.count_nonzero(before)
+        if np.count_nonzero(before ^ after) > max(4, area//10):
+            return False
+        for occupied, other in zip((before, after), reversed(masks)):
+            if np.count_nonzero(occupied & (np.asarray(other.filter(ImageFilter.MaxFilter(3))) == 0)) > max(2,area//100):
+                return False
+    return True
+
+def driving_mesh(points, faces, box, error, options):
+    source_ids = faces["ids"].astype(int)
     xyz = np.ascontiguousarray(points[:,:3],dtype=np.float32)
     # Covered geometry retains its separate depth layer. The other texture
     # seams are already represented by the five baked page views.
@@ -27,11 +57,11 @@ def driving_mesh(points, faces, box):
     normal=[]
     side_tags=[]
     for m in np.unique(materials):
-        indices = np.ascontiguousarray(ids[materials==m].ravel(),dtype=np.uint32)
+        indices = np.ascontiguousarray(source_ids[materials==m].ravel(),dtype=np.uint32)
         result = np.empty_like(indices)
         n = simplify(result.ctypes.data, indices.ctypes.data, len(indices), xyz.ctypes.data,
                      len(xyz), 12, None, 0, None, 0, None, min(len(indices),3*max(8,len(indices)//36)),
-                     .022, 40, None)
+                     error, options, None)
         triangles=result[:n].reshape(-1,3)
         a,b,c=xyz[triangles].transpose(1,0,2)
         coarse.extend(triangles)
@@ -47,7 +77,8 @@ def driving_mesh(points, faces, box):
     axis=np.argmax(np.abs(direction),axis=1)
     side=np.where(axis==2,4,2*axis+(direction[np.arange(len(axis)),axis]>0))
     used, ids=np.unique(tris,return_inverse=True)
-    if len(used)>512:return None
+    if len(used)>512 or 2*(len(used)+len(tris))+3>len(faces):return None
+    if not keeps_outline(xyz, source_ids, tris):return None
     ids=ids.reshape(-1,3)
     loc=np.clip((xyz[used]-box[0,:3])@axes.T/(extent*extent),0,1)
     x,y,z=loc.T
@@ -81,7 +112,12 @@ with (out/"BLDNEAR.BIN").open("rb") as original, (out/"building-drive.bin").open
         # Bridge supports, land backings and other flat overlays have dedicated
         # ordering rules that an opaque wall texture cannot reproduce.
         if np.any((faces["tex"]==253) & (faces["shade"]>=122)):continue
-        mesh=driving_mesh(points,faces,np.frombuffer(view,"<i2",32).reshape(8,4))
+        box=np.frombuffer(view,"<i2",32).reshape(8,4)
+        # Preserve smaller wings when the first reduction changes the outline.
+        # A rejected candidate never overwrites the page's existing representation.
+        mesh=driving_mesh(points,faces,box,.016,40)
+        if mesh is None:
+            mesh=driving_mesh(points,faces,box,.002,0)
         if mesh is None:continue
         words,used,nf=mesh
         if len(words)+3>f:continue

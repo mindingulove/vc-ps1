@@ -9,6 +9,7 @@ struct BuildingPage {
     struct Point proxy[8];
     struct Mesh lod;
     int foliage,leaves_only,has_proxy,full_view,shoreline,driving_mesh;
+    int facade_sort,hotel_detail;
     short proxy_bounds[4],bottom,top,cover_height;unsigned short parts,landmark,placement;
     struct PageRef ref;
     unsigned char far_faces[(1000+FACES_PER_GROUP-1)/FACES_PER_GROUP];
@@ -134,6 +135,15 @@ static int publish_building_page(int slot){
     const struct Face *encoded=(const struct Face*)((const char*)page_input+2600+8*n);
     int driving=f>=3 && driving_word(encoded)==0x5c31;
     p->driving_mesh=driving;
+    p->facade_sort=p->hotel_detail=0;
+    for(unsigned i=0;i<f;i++){
+        const struct Face *face=p->mesh.faces+i;
+        if(face->tex==254 || face->tex==50 || face->tex==43){
+            if(face->shade&0xb0)p->facade_sort=1;
+            if(face->tex==254 && (face->shade&0xc0))p->hotel_detail=1;
+            if(p->facade_sort && p->hotel_detail)break;
+        }
+    }
     if(driving){
         struct Face *clean=(struct Face*)(d+8*n);
         unsigned words=3+2*(driving_word(encoded+1)+driving_word(encoded+2));
