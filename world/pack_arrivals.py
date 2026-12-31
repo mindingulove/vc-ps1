@@ -40,6 +40,8 @@ with (out/'CITY.BIN').open('rb') as c,(out/'BLDFAR.BIN').open('rb') as f,(out/(s
             packed=lz.compress(raw,mode='high_compression',store_size=False)
             record.extend(struct.pack('<IiiII',kind,a,b,len(raw),len(packed))+packed);record.extend(bytes(-len(record)%4))
         sector=bank.tell()//2048;bank.write(record);bank.write(bytes(-len(record)%2048))
-        ns=(len(record)+2047)//2048;print('{%d,%d},'%(sector,ns),file=hdr)
+        ns=(len(record)+2047)//2048
+        assert sector < 1<<24 and ns < 256
+        print('{%d,%d},'%(sector,ns),file=hdr)
         print('arrival',xx,yy,len(items),ns,'sectors')
     print('};',file=hdr)

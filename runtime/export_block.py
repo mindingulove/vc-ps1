@@ -1,6 +1,6 @@
 """Export the approved meshes and retail placements into fixed-point level data."""
 from pathlib import Path
-import math, struct
+import json, math, struct
 import bpy
 from mathutils import Matrix, Quaternion, Vector
 
@@ -9,6 +9,8 @@ assets = root / "build/ocean-drive"
 out = root / "build/disc/block.h"
 import sys
 sys.path.insert(0,str(root/"runtime"))
+sys.path.insert(0,str(root))
+from world.road_edges import anchor_road_edges, FACE, POINT, PARKING_ROAD, PARKING_BANDS, PARKING_PAINT
 from retail_path import retail_dir
 import retail_collision as collision
 from mathutils.bvhtree import BVHTree
@@ -89,10 +91,12 @@ def infernus_cabin(obj, mesh, matrix):
 
 def emit_chunk(name, meshes, transform, ground=False):
     vertices, faces = {}, []
+    striped = {}
     def triangle(points, coords, tex, shade):
         if ground:
             edges = [(points[(i+1)%3]-points[i]).length for i in range(3)]
-            if max(edges)>8:
+            if (tex not in striped and max(edges)>8) or (tex in striped and any(
+                    (max(v[i] for v in coords)-min(v[i] for v in coords))*64>190 for i in (0,1))):
                 a=edges.index(max(edges)); b=(a+1)%3; c=(a+2)%3
                 mid=(points[a]+points[b])/2; uv=(coords[a]+coords[b])/2
                 triangle([points[a],mid,points[c]], [coords[a],uv,coords[c]],tex,shade)
@@ -121,6 +125,8 @@ def emit_chunk(name, meshes, transform, ground=False):
             key=img.filepath.split("/")[-1].lower() if img else "solid"
             if key not in textures:
                 textures[key]=(len(textures),img)
+            if ground and Path(key).stem == PARKING_ROAD:
+                striped[textures[key][0]] = PARKING_BANDS
             if tri.index in cabin:
                 continue
             pts=[mat @ mesh.vertices[i].co for i in tri.vertices]
@@ -153,6 +159,18 @@ def emit_chunk(name, meshes, transform, ground=False):
         if name=="car" and not body:
             anchor=obj.parent.matrix_world.translation
             wheels.append((*[round(v*64) for v in anchor],first_vertex,len(vertices)-first_vertex))
+    if ground:
+        world = root/"build/world"
+        images = json.loads((world/"city-images.json").read_text())
+        road_slots = {Path(images[i]).stem: slot for i,slot in
+                     (map(int,line.split()) for line in (world/"road-ids.txt").read_text().splitlines())}
+        (out.parent/"block-road-bindings.txt").write_text("".join(f"{tex} {road_slots[PARKING_ROAD]}\n" for tex in striped))
+        packed, points = anchor_road_edges(
+            b"".join(FACE.pack(*ids,*uv,tex,shade) for ids,uv,tex,shade in faces),
+            b"".join(POINT.pack(*xyz,0) for xyz,_ in vertices), {}, texture_rows=striped,
+            paint_rows={tex:PARKING_PAINT for tex in striped})
+        vertices = {(p[:3], True):i for i,p in enumerate(POINT.iter_unpack(points))}
+        faces = [(f[:3],f[3:9],f[9],f[10]) for f in FACE.iter_unpack(packed)]
     chunks.append((name,vertices,faces))
 
 

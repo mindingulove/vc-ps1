@@ -93,7 +93,7 @@ static struct GroundSample ground_query(int x, int y,int exact,int ref) {
     if(run.stream==NORTH_READY && y>=45*UNIT){
         unsigned i=(unsigned)(x-12*UNIT)>>5,j=(unsigned)(y-45*UNIT)>>5;
         if(i<144 && j<180){
-            const unsigned short *patches=(const unsigned short*)(north_buffer+1);
+            const unsigned char *patches=(const unsigned char*)(north_buffer+1);
             int patch=patches[(j>>2)*36+(i>>2)];
             val=((const struct Surface*)(patches+36*45))[patch*16+(j&3)*4+(i&3)];
         }

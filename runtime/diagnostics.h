@@ -147,15 +147,16 @@ static void diag_cd_error(void) {
     diag.failed_lba=diag.lba;
 }
 static unsigned packet_write_serial,parked_packet_bytes;
-static int diag_read(int sectors,uint32_t *dst,int mode,int attempts) {
-    // CD staging can reuse the command arena. Fence an overlapping read
-    // before DMA overwrites packets still being consumed by the GPU.
+static void fence_packet_write(uint32_t *dst,unsigned bytes){
     uintptr_t address=(uintptr_t)dst,base=(uintptr_t)packets;
-    if(address<base+sizeof(command_arena) && address+(unsigned)sectors*2048>base){
+    if(address<base+sizeof(command_arena) && address+bytes>base){
         if(address<base+parked_packet_bytes)packet_write_serial++;
         if(address<base+body_cache_end*sizeof(*packets))body_cache_frame=-2;
         if(address<base+used*sizeof(*packets))DrawSync(0);
     }
+}
+static int diag_read(int sectors,uint32_t *dst,int mode,int attempts) {
+    fence_packet_write(dst,(unsigned)sectors*2048);
     diag.count=sectors;
     int ok=CdReadRetry(sectors,dst,mode,attempts);
     diag.result=ok ? sectors : -1;

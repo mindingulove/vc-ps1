@@ -54,6 +54,7 @@ with (out/"BLDFAR.BIN").open("rb") as directory, (out/(sys.argv[1] if len(sys.ar
         dest.write(record)
         dest.write(bytes(-len(record)%2048))
         new_index.append((start,dest.tell()//2048-start))
+assert all(s < 1<<24 and n < 256 for s,n in new_index)
 with (out/"building_start_index.h").open("w") as h:
     h.write("static const struct RegionEntry building_starts[]={\n")
     for i in range(0,len(new_index),width):

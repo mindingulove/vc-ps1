@@ -26,8 +26,8 @@ def prepare_cell(raw, links):
     data = bytearray(raw)
     # Keep the road, shoreline, and cell borders exact across LOD boundaries.
     # Cluster small decorative triangles onto existing placed vertices.
-    locked={v for face in faces if face[9] in (54,58,59,250,252) or
-            (face[9]==253 and face[10]==127) for v in face[:3]}
+    locked={v for face in faces if face[9] in (45,54,58,59,250,252) or
+            (face[9]==251 and face[10]&96) or (face[9]==253 and face[10] in (122,123,127)) for v in face[:3]}
     clusters={}
     representatives=[]
     for i,(x,y,z,_) in enumerate(points):

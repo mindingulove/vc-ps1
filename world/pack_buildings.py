@@ -1,5 +1,5 @@
 # /// script
-# dependencies=["numpy","pillow","lz4"]
+# dependencies=["numpy","pillow","lz4","shapely>=2.1,<3"]
 # ///
 """Pack one planar mesh per placement, with near and far texture levels."""
 from pathlib import Path
@@ -8,12 +8,14 @@ from functools import lru_cache
 import json,struct,math
 import numpy as np
 import lz4.block as lz
-from bridge_materials import north_beach_masonry
-from building_shade import shade_hotels
+from bridge_materials import terrain_masonry
+from building_shade import bake_detached_shadows, shade_hotels, trim_window_backing
+from pier_cover import outside_piers, pier_solids, split_pier_frontage
 from street_front import front_texture
+from wall_grade import WallGrades
 from PIL import Image
 world=Path(__file__).resolve().parents[1]/'build/world';out=world.parent/'disc'
-src=np.memmap(world/'near-building.raw',mode='c',dtype=[('p','<f4',(3,3)),('uv','<f4',(3,2)),('img','<u4'),('rgb','u1',(4,))])
+source=np.memmap(world/'near-building.raw',mode='c',dtype=[('p','<f4',(3,3)),('uv','<f4',(3,2)),('img','<u4'),('rgb','u1',(4,))])
 paths=json.loads((world/'city-images.json').read_text())
 @lru_cache(maxsize=512)
 def texture(i):
@@ -29,6 +31,8 @@ def texture(i):
         alpha[4:14]=np.where((x==1) | (y==0) | ((x+y)%8==0) | ((x-y)%8==0),255,0)
         tile.putalpha(Image.fromarray(alpha))
     return tile
+opaque_windows=[i for i,path in enumerate(paths) if "window" in Path(path).stem
+                and texture(i).getchannel("A").getextrema()[0]==255]
 ground_images={i for i,path in enumerate(paths) if Path(path).stem in {'grass_128hv','whitesand_256'} or Path(path).stem.startswith('ws_alley_conc')}
 shore_images={i for i,path in enumerate(paths) if Path(path).stem in {
     "rock1_128","rocktq128","grassstoneedge_256","gravelkb_128","grass_concpath_128hv","ws_gravel2grass128"}}
@@ -37,7 +41,7 @@ view_ids=list(map(int,(world/'building-view-ids.txt').read_text().split()))
 views=np.memmap(world/'building-views.raw',mode='r',dtype=[('box','<f4',(8,3)),('rgba','u1',(5,32,32,4))])
 assert len(view_ids)==len(views)
 view_index={placement:k for k,placement in enumerate(view_ids)}
-centers=src['p'].mean(axis=1)
+
 duplicate_leaves=0
 spatial=defaultdict(list);total=0;maxsize=0;pages=0
 def blocks(idx):
@@ -107,7 +111,10 @@ def write_page(ids,bank,placement,parts,standalone):
     uv=tri['uv'].copy();uv[:,:,1]=1-uv[:,:,1]
     foliage=is_foliage(names[placement][0]) or sum(i in leaf_ids for i in imgs)*2>=len(imgs)
     hotel=names[placement][0].startswith(('od_','xod_','odn_'))
-    front=front_texture(tri,paths) if hotel and len(slots)<=8 else None
+    # The Beacon has recessed glazing behind a projecting canopy. A single
+    # elevation projects sky through its opaque trim at street level.
+    planar_front = hotel and names[placement][0] not in ('xod_beacon_dy', 'od_colony_dy')
+    front=front_texture(tri,paths,protect_opaque=True) if planar_front and len(slots)<=8 else None
     if front is not None:
         front_image,front_faces,front_uv=front
         atlas=Image.new('RGBA',(64,64))
@@ -151,7 +158,7 @@ def write_page(ids,bank,placement,parts,standalone):
             a,b,c=tri['p'][n]
             normal=np.cross(b-a,c-a)
             if abs(normal[2])>max(abs(normal[0]),abs(normal[1])):tex=57
-        faces.extend(struct.pack('<3H8B',*indices[n],*coords,tex,detail.get(n,slots.get(i,0)) | (64 if hotel and i in slots and not tri["rgb"][n,3] else 0) | (32 if i in foreground else 0) | (16 if tri["rgb"][n,3] else 0)))
+        faces.extend(struct.pack('<3H8B',*indices[n],*coords,tex,detail.get(n,slots.get(i,0)) | (64 if hotel and i in slots and tri["rgb"][n,3]!=1 else 0) | (32 if i in foreground else 0) | (16 if tri["rgb"][n,3] else 0)))
     # A single complete building can use five pre-rendered views at distance.
     # Store them in its existing 32x32 mip allocation with its existing CLUT.
     proxy=b''
@@ -180,24 +187,44 @@ def write_page(ids,bank,placement,parts,standalone):
         for x in range(math.floor((low[0]-128)/128),math.floor((high[0]+128)/128)+1):spatial[x,y].append(entry)
     total+=len(ids);pages+=1;maxsize=max(maxsize,sectors)
 names=json.loads((world/'near-building.json').read_text())
+pier_masonry=[i for i,path in enumerate(paths) if Path(path).parts[-2:]==('nbwbridge','bigbrick.png')]
+piers=pier_solids(source,pier_masonry)
+frontage_materials=[i for i,path in enumerate(paths) if Path(path).stem in {"wallwhitetinge256","grass_128hv","grassgrn256","kb_plain_marble3"}]
+city_mesh=np.memmap(world/'city-mesh.raw',mode='r',dtype=[('p','<f4',(3,3)),('flags','<u4')])
+city_ids=np.memmap(world/'city-material.raw',mode='r',dtype=[('uv','<f4',6),('id','<u4')])
+cover_ids=road_images | ground_images | {i for i,path in enumerate(paths) if Path(path).stem in
+    {'bow_church_grass_gen','bow_church_dirt_to_wall','grassgrn256'}}
+grades=WallGrades(city_mesh['p'][np.isin(city_ids['id'],list(cover_ids))])
+source['rgb'][:,3] = 0
+baked_hotels = bake_detached_shadows(source, names, paths)
 with (out/'BLDNEAR.BIN').open('wb') as bank:
     start=0
     street_faces=0
-    terrain_images=road_images | {i for i,path in enumerate(paths) if north_beach_masonry(path)}
-    road_mask=np.isin(src["img"],list(terrain_images))
+    terrain_images=road_images | {i for i,path in enumerate(paths) if terrain_masonry(path) or Path(path).stem.startswith("ws_alley_conc")}
+    baked_faces=0
     for placement,(name,n) in enumerate(names):
-        src["rgb"][start:start+n,3]=0
-        shade_hotels(src[start:start+n],paths,name)
+        src=baked_hotels.get(placement, source[start:start+n])
+        if placement not in baked_hotels or name.startswith('od_dirty'):
+            src=shade_hotels(src,paths,name)
+        if name.startswith(("od_", "xod_", "odn_")):
+            src=trim_window_backing(src,opaque_windows)
+        src=outside_piers(src,piers,pier_masonry) if len(src) else src
+        src=split_pier_frontage(src,piers,frontage_materials)
+        if len(src) and not is_foliage(name):
+            src=grades.split(src)
+        centers=src['p'].mean(axis=1)
+        baked_faces+=len(src)
         # Shared road materials are already exported with original UVs in city cells.
-        ids=np.flatnonzero(~road_mask[start:start+n])+start
-        street_faces+=n-len(ids)
+        ids=np.flatnonzero(~np.isin(src["img"],list(terrain_images)))
+        street_faces+=len(src)-len(ids)
         if len(ids):
             pieces=list(blocks(ids))
-            for block in pieces:write_page(block,bank,placement,len(pieces),len(ids)==n)
+            for block in pieces:write_page(block,bank,placement,len(pieces),len(ids)==len(src))
         start+=n
-assert total+street_faces+duplicate_leaves==len(src)==start
+assert total+street_faces+duplicate_leaves==baked_faces and start==len(source)
+print("Split",grades.count,"wall triangles at outdoor grade")
 print("Removed",duplicate_leaves,"duplicate two-sided foliage faces")
-print('Packed',total,'of',len(src),'planar faces in',pages,'pages;',street_faces,'street faces owned by city cells',flush=True)
+print('Packed',total,'of',baked_faces,'planar faces in',pages,'pages;',street_faces,'street faces owned by city cells',flush=True)
 keys=sorted(spatial);xmin=min(x for x,y in keys);xmax=max(x for x,y in keys);ymin=min(y for x,y in keys);ymax=max(y for x,y in keys)
 index={};maxsect=0
 with (out/'BLDFAR.BIN').open('wb') as bank:
@@ -214,6 +241,7 @@ with (out/'BLDFAR.BIN').open('wb') as bank:
             packed=struct.pack('<2I',len(packed),0)+packed
         index[x,y]=(bank.tell()//2048,(len(packed)+2047)//2048)
         bank.write(packed);bank.write(bytes(-len(packed)%2048))
+assert all(s < 1<<24 and n < 256 for s,n in index.values())
 with (out/'building_index.h').open('w') as f:
     print('#define REGION_X',xmin,'\n#define REGION_Y',ymin,'\n#define REGION_W',xmax-xmin+1,'\n#define REGION_H',ymax-ymin+1,'\n#define REGION_SECTORS',maxsect,file=f)
     print('static const struct RegionEntry region_index[]={',file=f)

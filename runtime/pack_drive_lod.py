@@ -23,6 +23,8 @@ wheel_sets = [[list(map(int, r.split(","))) for r in re.findall(r"\{([-\d,]+)\}"
 assert len(wheel_sets) == len(car_index)
 max_sectors = max(16, int(re.search(r"#define CITY_SECTORS \((\d+)\)", (out / "city_index.h").read_text())[1]))
 lod_index = []
+traffic_bounds = []
+max_lod_points = max_lod_faces = 0
 with (out / "CARS.BIN").open("rb") as original, (out / "cars-drive.bin").open("wb") as bank, (out / "traffic-shells.bin").open("rb") as shells:
     for sector, sectors in car_index:
         sectors = int(sectors)
@@ -30,6 +32,13 @@ with (out / "CARS.BIN").open("rb") as original, (out / "cars-drive.bin").open("w
         record = original.read((sectors + 2) * 2048)
         np_, nf = struct.unpack_from("<2I", record)
         xyz = np.frombuffer(record, "<i2", count=np_*4, offset=8).reshape(-1, 4)[:, :3]
+        low, high = int(xyz[:, 1].min()), int(xyz[:, 1].max())
+        # Four world units per stored step. Round outward around the quantized centre.
+        center = (low + high + 4) // 8
+        width = (int(np.abs(xyz[:, 0]).max()) + 5) // 4
+        length = (max(high - 4*center, 4*center - low) + 5) // 4
+        assert width <= 255 and length <= 255 and -128 <= center <= 127
+        traffic_bounds.append((width, length, center))
         start = 8 + np_*8
         mesh = list(face_type.iter_unpack(record[start:start + nf*14]))
         length, = struct.unpack("<I",shells.read(4))
@@ -68,14 +77,22 @@ with (out / "CARS.BIN").open("rb") as original, (out / "cars-drive.bin").open("w
             assert ids and tris
             payload = struct.pack("<2H", len(ids), len(tris)) + b"".join(struct.pack("<3hH", *xyz[k], k) for k in ids)
             payload += b"".join(face_type.pack(*f) for f in tris)
+        points, faces = struct.unpack_from("<2H", payload)
+        max_lod_points = max(max_lod_points, points)
+        max_lod_faces = max(max_lod_faces, faces)
         lod_sectors = (len(payload)+2047)//2048
         assert sectors + 2 + lod_sectors <= max_sectors
         lod_index.append((bank.tell()//2048, lod_sectors))
         bank.write(record + payload + bytes(lod_sectors*2048-len(payload)))
 with (out / "car_lod_index.h").open("w") as h:
+    print(f"enum {{ TRAFFIC_LOD_POINTS={max_lod_points}, TRAFFIC_LOD_FACES={max_lod_faces} }};", file=h)
     print("static const struct {unsigned short sector, extra;} car_lod_index[]={", file=h)
     for row in lod_index:
         print("{%d,%d}," % row, file=h)
+    print("};", file=h)
+    print("static const struct TrafficBounds {unsigned char width,length; signed char center;} traffic_bounds[]={", file=h)
+    for row in traffic_bounds:
+        print("{%d,%d,%d}," % row, file=h)
     print("};", file=h)
 
 # The detailed corridor and the streamed city include the same four buildings.
@@ -144,6 +161,16 @@ with (out / "landmarks.h").open("w") as h, (out / "landmark-textures.raw").open(
         sheet = Image.new("RGBA", (64,64))
         for side, rgba in enumerate(views[i]["rgba"]):
             face = Image.fromarray(rgba).resize((32,20),Image.Resampling.BOX)
+            # The mesh supplies the silhouette. Transparent background from a
+            # baked view would cut holes through solid, obliquely mapped walls.
+            pixels = np.array(face)
+            solid = pixels[:,:,3]>=96
+            if solid.any() and not solid.all():
+                empty = np.argwhere(~solid)
+                filled = np.argwhere(solid)
+                nearest = filled[((empty[:,None]-filled)**2).sum(axis=2).argmin(axis=1)]
+                pixels[~solid] = pixels[nearest[:,0],nearest[:,1]]
+                face = Image.fromarray(pixels)
             sheet.paste(face,(side%2*32,side//2*20))
         rgb = np.asarray(sheet.convert("RGB").quantize(15).convert("RGB"),dtype=np.uint16) >> 3
         colors = 32768 | rgb[:,:,0] | rgb[:,:,1]<<5 | rgb[:,:,2]<<10

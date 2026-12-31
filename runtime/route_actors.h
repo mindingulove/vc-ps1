@@ -1,5 +1,23 @@
 struct RouteActor { int active,from,to,x,y,z,angle,length,along,dx,dy,dz,ax,ay,az,lane_start,lane_end; };
-static struct RouteActor walkers[4];
+static struct RouteActor walkers[2+STREET_PEDS];
+// Check the live body after a shunt. Its old route position can be metres away.
+static int traffic_pair_contact(int i,int x,int y,int z,int angle,int model){
+    int j=1-i,other_owner=traffic_models[j];
+    const struct TrafficImpact *impact=impacted_cars+j;
+    const struct RouteActor *route=walkers+j;
+    if(!impact->active && !route->active)return 0;
+    int ox=impact->active?impact->x:route->x,oy=impact->active?impact->y:route->y;
+    int oz=impact->active?impact->z:route->z,oh=impact->active?impact->angle:route->angle;
+    if(abs(z-oz)>=110)return 0;
+    int other=ambient_request[other_owner];
+    if(other<0)other=roster_ids[other_owner];
+    static const struct TrafficBounds fallback={20,49,0};
+    const struct TrafficBounds *a=model<0?&fallback:traffic_bounds+model;
+    const struct TrafficBounds *b=other<0?&fallback:traffic_bounds+other;
+    int dx=x-ox+((a->center*isin(angle)-b->center*isin(oh))>>10);
+    int dy=y-oy+((a->center*icos(angle)-b->center*icos(oh))>>10);
+    return vehicle_boxes_overlap(dx,dy,4*a->width,4*a->length,angle,4*b->width,4*b->length,oh);
+}
 static const struct RouteNode *route_node(unsigned id,int *x,int *y){
     int tile=id>>8,index=id&255;
     if(tile>=CITY_W*CITY_H)return 0;
@@ -39,8 +57,9 @@ static int follow_link(struct RouteActor *a,int from,int prev,int seed){
 }
 static int spawn_route(struct RouteActor *a,int i,int px,int py){
     if(i<2){
+        int model=a->active?roster_ids[traffic_models[i]]:road_cars[ambient_sequence%COUNT(road_cars)];
         int sn=isin(run.heading),cs=icos(run.heading);
-        int tx=px+((sn*42*UNIT)>>12),ty=py+((cs*42*UNIT)>>12);
+        int tx=px+((sn*92*UNIT)>>12),ty=py+((cs*92*UNIT)>>12);
         int best=0x7fffffff,found=0;
         for(int slot=0;slot<9;slot++){
             struct CityCell *cell=city_cells+slot;
@@ -65,12 +84,15 @@ static int spawn_route(struct RouteActor *a,int i,int px,int py){
                     int ahead=((bx-px)*sn+(by-py)*cs)>>12;
                     int side=((bx-px)*cs-(by-py)*sn)>>12;
                     int z=n->z+(end->z-n->z)*along/len;
-                    if(ahead<32*UNIT || ahead>64*UNIT || abs(side)>16*UNIT ||
+                    if(ahead<40*UNIT || ahead>105*UNIT || abs(side)>16*UNIT ||
                        abs(z-(run.on_foot?foot_height:chassis_height-40))>6*UNIT)continue;
-                    int score=abs(ahead-42*UNIT)+2*abs(side);
+                    int score=abs(ahead-92*UNIT)+2*abs(side);
                     if(score>=best)continue;
                     int id=city_id(cell->x,cell->y)*256+j;
-                    if(!follow_link(a,id,-1,k))continue;
+                    struct RouteActor candidate={.active=a->active};
+                    if(!follow_link(&candidate,id,-1,k))continue;
+                    if(traffic_pair_contact(i,bx,by,z,candidate.angle,model))continue;
+                    *a=candidate;
                     a->along=along;a->x=bx;a->y=by;a->z=z;
                     best=score;found=1;
                 }
@@ -78,16 +100,24 @@ static int spawn_route(struct RouteActor *a,int i,int px,int py){
         }
         return found;
     }
-    int best=110*64,chosen=-1;
+    // Spread sidewalk starts in front of, beside and behind the player.
+    static const signed char anchors[STREET_PEDS][2]={{0,0},{48,0},{14,-8},{-10,9},{28,10},{-24,-8}};
+    int ahead=anchors[i-2][0]*UNIT, side=anchors[i-2][1]*UNIT;
+    int offset_x=(cam_s*ahead+cam_c*side)>>12,offset_y=(cam_c*ahead-cam_s*side)>>12;
+    int best=110*UNIT,chosen=-1;
     for(int s=0;s<9;s++){
         struct CityCell *c=city_cells+s;if(!c->valid)continue;
         for(int j=0;j<c->count;j++){
-            const struct RouteNode *n=c->nodes+j;if((n->type&3)!=(i<2?1:0) || !n->count)continue;
+            const struct RouteNode *n=c->nodes+j;if((n->type&3)!=0 || !n->count)continue;
             int id=city_id(c->x,c->y)*256+j;
-            if((i&1) && walkers[i-1].active && (walkers[i-1].from==id || walkers[i-1].to==id))continue;
+            int occupied=0;
+            for(unsigned k=2;k<COUNT(walkers);k++)
+                if(k!=(unsigned)i && walkers[k].active && walkers[k].from==id)occupied=1;
+            if(occupied)continue;
             int dx=c->x*4096+n->x-px,dy=c->y*4096+n->y-py;
-            int d=abs(dx)+abs(dy);
-            if(d<(i<2?13:5)*64 || d>=best)continue;
+            int distance=abs(dx)+abs(dy);
+            int d=abs(dx-offset_x)+abs(dy-offset_y);
+            if(distance<5*UNIT || distance>110*UNIT || d>=best)continue;
             int nx,ny;for(int k=0;k<n->count;k++)if(route_node(n->links[k],&nx,&ny)){best=d;chosen=id;break;}
         }
     }
@@ -121,10 +151,10 @@ static int signal_stop(const struct RouteActor *a,int sn,int cs,int now){
     return 0;
 }
 
-static void update_routes(int px,int py){
+static void update_routes(int px,int py,int first){
     static int last;
     int now=VSync(-1),dt=bound(now-last,1,5);last=now;
-    for(int i=0;i<4;i++){
+    for(int i=first;i<(int)COUNT(walkers);i++){
         struct RouteActor *a=walkers+i;
         if(i==0 && target_owner==traffic_models[0] && target_step==run.story_step)continue;
         if(i==0 && run.story_step==12 && impacted_cars[i].active && traffic_models[i]==run.lance_car)continue;
@@ -157,7 +187,7 @@ static void update_routes(int px,int py){
             int by=a->ay+a->dy*step/a->length-(s*lane>>12);
             int fx=px-bx,fy=py-by;
             if(signal_stop(a,s,c,now))speed=0;
-            for(int j=0;j<2;j++){
+            for(int j=0;j<STREET_PEDS;j++){
                 const struct PedBody *p=ped_bodies+j;
                 int x=p->x,y=p->y;
                 if(p->active && clear_car(&x,&y,p->z,bx,by,a->az,s,c))speed=0;
@@ -166,16 +196,6 @@ static void update_routes(int px,int py){
                 int side=(fx*c-fy*s)>>12,along=(fy*c+fx*s)>>12;
                 if(abs(side)<94 && abs(along)<176){
                     if(spawning){a->active=0;continue;}
-                    speed=0;
-                }
-            }
-            if(!run.on_foot && abs(fx)<340 && abs(fy)<340 && abs(chassis_height-40-a->az)<120){
-                int ps=isin(run.heading),pc=icos(run.heading);
-                int relative_s=abs((ps*c-pc*s)>>12),relative_c=abs((pc*c+ps*s)>>12);
-                int width=61+((68*relative_c+171*relative_s)>>12);
-                int length=140+((171*relative_c+68*relative_s)>>12);
-                if(abs((fx*c-fy*s)>>12)<width && abs((fx*s+fy*c)>>12)<length){
-                    if(!a->along){a->active=0;continue;}
                     speed=0;
                 }
             }
@@ -190,33 +210,14 @@ static void update_routes(int px,int py){
             int lane=route_lane(a->lane_start,a->lane_end,a->along,a->length);
             a->x+=icos(a->angle)*lane>>12;a->y-=isin(a->angle)*lane>>12;
         }
-        if(i<2){
-            const struct RouteActor *other=walkers+(1-i);
-            // Include a turn onto a new link and its new lane offset in the test.
-            if(other->active && abs(a->z-other->z)<110){
-                int dx=a->x-other->x,dy=a->y-other->y;
-                if(abs(dx)<340 && abs(dy)<340){
-                    int overlap=1;
-                    for(int j=0;j<2;j++){
-                        int angle=j?a->angle:other->angle;
-                        int s=isin(angle),c=icos(angle);
-                        int rel=(a->angle-other->angle)&4095;
-                        int rc=abs(icos(rel)),rs=abs(isin(rel));
-                        if(abs((dx*c-dy*s)>>12)>=66+((66*rc+153*rs)>>12) ||
-                           abs((dx*s+dy*c)>>12)>=153+((153*rc+66*rs)>>12))overlap=0;
-                    }
-                    if(overlap){
-                        if(spawning)a->active=0;
-                        else *a=previous;
-                        continue;
-                    }
-                }
-            }
+        if(i<2 && traffic_pair_contact(i,a->x,a->y,a->z,a->angle,roster_ids[traffic_models[i]])){
+            *a=previous;
+            continue;
         }
         struct GroundSample ground=ground_query(a->x,a->y,1,a->z);
         if(ground.kind && abs(ground.height-a->z)<3*64)a->z=ground.height;
         if(i<2 && traffic_overlaps_player(traffic_models[i],a->x,a->y,a->z,a->angle)){
-            if(spawning)a->active=0;
+            if(!previous.along)a->active=0;
             else *a=previous;
             continue;
         }

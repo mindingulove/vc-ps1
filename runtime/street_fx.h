@@ -16,7 +16,13 @@ static void clock_tick(int edge,int frame){
     night=h<6 || h>=19;
     run.clock_minute=minute_of_day;
 }
-struct FxSprite {POLY_FT4 quad;DR_TWIN window;};
+// One DMA packet resets the texture window and submits the billboard.
+struct FxSprite {uint32_t tag;POLY_FT4 quad;};
+static void submit_sprite(struct FxSprite *packet,int bucket){
+    packet->quad.tag=0xe2000000;
+    setlen(packet,sizeof(POLY_FT4)/4);
+    addPrim(depth_tag(bucket),packet);
+}
 static struct FxSprite fx_packets[96];
 static int fx_count,visible_reverse,visible_damage,visible_signals;
 static int fx_draw(struct Point point,int radius,int r,int g,int b){
@@ -31,9 +37,8 @@ static int fx_draw(struct Point point,int radius,int r,int g,int b){
     setXY4(p,s.x-w,s.y-w,s.x+w,s.y-w,s.x-w,s.y+w,s.x+w,s.y+w);
     setUV4(p,u,v,u+15,v,u,v+15,u+15,v+15);
     p->tpage=getTPage(0,1,0,256);p->clut=getClut(256,480);
-    RECT full={0,0,0,0};setTexWindow(&packet->window,&full);
     int bucket=bound(s.depth/4-4,1,BUCKETS/2-1);
-    addPrim(depth_tag(bucket),p);addPrim(depth_tag(bucket),&packet->window);
+    submit_sprite(packet,bucket);
     return 1;
 }
 struct Particle {struct {int x,y,z;} p;short vx,vy,vz;int life,age,smoke;};

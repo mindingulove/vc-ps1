@@ -32,7 +32,7 @@ static void north_tick(void){
         int left=diag_sync(1,0);
         if(left>0)return;
         run.stream=NORTH_IDLE;
-        if(left<0 || north_buffer[0]!=0x324e444f)return;
+        if(left<0 || north_buffer[0]!=0x334e444f)return;
         size_t offset=4+NORTH_GRID_SIZE;
         for(int i=0;i<(int)COUNT(north_bounds);i++){
             if(offset+8>NORTH_MESH_SIZE)return;

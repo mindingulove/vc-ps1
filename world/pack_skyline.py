@@ -1,5 +1,5 @@
 # /// script
-# dependencies = ["numpy", "pillow"]
+# dependencies = ["numpy", "pillow", "shapely>=2,<3"]
 # ///
 """Keep small orthographic building views resident across CD page changes."""
 from pathlib import Path
@@ -11,6 +11,7 @@ import sys
 import numpy as np
 from PIL import Image
 from foliage import is_foliage
+from skyline_footprints import RoadCrossings
 
 world = Path(__file__).resolve().parents[1] / "build/world"
 out = world.parent / "disc"
@@ -27,6 +28,7 @@ sprites = []
 records = []
 regions = []
 models = {}
+crossings = RoadCrossings(world, names)
 for placement, view in zip(ids, views):
     name = names[placement][0].lower()
     if name in {"od_bighotel_dy","buildingsite2","buildingground40","buildingground50","bldngst2mesh"}:continue  # Resident mesh retains the hotel wings and roof.
@@ -58,16 +60,47 @@ for placement, view in zip(ids, views):
     if max(np.count_nonzero(np.asarray(side)[:, :, 3] > 120) for side in sides) < 18:
         continue
     angle = round(math.atan2(axes[0][1], axes[0][0]) * 256 / math.tau) % 256
-    if height >= 80:
+    # Broad, low district meshes include streets and open courtyards.
+    # A solid box cannot stand in for these from inside the district.
+    owner = placement if height>=12 and not name.startswith("starblocks") else 0x7fff
+    if crossings.crosses(box):
+        # A district-sized rectangle can put a wall across a through street.
+        # Crop the existing elevations to the occupied parts of the footprint.
+        parts = list(crossings.parts(placement, box))
+        if parts:
+            atlas_sprite = len(sprites)
+            sprites.append(sides)
+        for lo, hi in parts:
+            pos = box[0] + ((lo[0]+hi[0])*axes[0] + (lo[1]+hi[1])*axes[1])/2
+            sprite = 0x4000 | len(regions)
+            first = np.clip(np.floor(lo*8).astype(int), 0, 7)
+            last = np.clip(np.ceil(hi*8).astype(int)-1, first, 7)
+            regions.append((atlas_sprite, first[1], last[1], first[0], last[0], 0, 7))
+            records.append((round(pos[0]), round(pos[1]), round(center[2]), sprite,
+                            max(1, round(width*(hi[0]-lo[0])/2)),
+                            max(1, round(depth*(hi[1]-lo[1])/2)),
+                            round(height), owner&127, angle, owner>>7))
+        continue
+    masks = [np.asarray(face)[:, :, 3] >= 96 for face in facades]
+    # A penthouse on a medium-rise hotel can be as recessed as a tower.
+    # Measure the upper silhouette in metres before choosing a flat box.
+    def setback(mask, extent):
+        upper = np.flatnonzero(mask[:8].any(axis=0))
+        base = np.flatnonzero(mask[16:].any(axis=0))
+        if not len(upper) or not len(base):
+            return False
+        lost = max(upper[0]-base[0],base[-1]-upper[-1])
+        return lost>=8 and extent*lost/32>=10
+
+    if height >= 80 or (height>=20 and any(setback(m,e) for m,e in zip(masks,(depth,width)))):
         # Follow the silhouette of each storey band in both orthographic views.
         # A setback must move the visible wall inward along the depth axis too.
         bands = []
-        masks = [np.asarray(face)[:, :, 3] >= 96 for face in facades]
         for top in range(0, 32, 4):
             bounds = [np.flatnonzero(mask[top:top+4].any(axis=0)) for mask in masks]
             if any(not len(span) for span in bounds):
                 continue
-            intervals = tuple((int(span[0]), int(span[-1])+1) for span in bounds)
+            intervals = tuple(((int(span[0])//2)*2, (int(span[-1])//2+1)*2) for span in bounds)
             if bands and bands[-1][1] == top and bands[-1][2] == intervals:
                 bands[-1] = bands[-1][0], top+4, intervals
             else:
@@ -82,7 +115,7 @@ for placement, view in zip(ids, views):
             roof = round(center[2] + height*(32-top)/32)
             records.append((round(pos[0]), round(pos[1]), base, sprite,
                             max(1,round(width*(u[1]-u[0])/64)),
-                            max(1,round(depth*(v[1]-v[0])/64)), roof-base, angle))
+                            max(1,round(depth*(v[1]-v[0])/64)), roof-base, owner&127, angle, owner>>7))
         continue
     # Repeated placements of the same model share its facade art. The
     # local box axes can exchange places after rotation in world space.
@@ -96,7 +129,7 @@ for placement, view in zip(ids, views):
         sprite = models[name] = len(sprites)
         sprites.append(sides)
     records.append((round(center[0]), round(center[1]), round(center[2]), sprite,
-                    round(width / 2), round(depth / 2), round(height), angle))
+                    round(width / 2), round(depth / 2), round(height), owner&127, angle, owner>>7))
 # The open construction floors, scaffold and excavated ground need a shared
 # silhouette while their independently streamed high-detail pages arrive.
 sys.path.insert(0,str(world.parents[1]/".deps/DragonFF"))

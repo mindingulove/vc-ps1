@@ -36,7 +36,7 @@ Seven safehouses use the original map coordinates and prices. Green dots on the 
 
 ![Tyre sparks while climbing the Ocean Drive curb](docs/screenshots/curb-sparks.png)
 
-![Back Alley Brawl in the PS1 emulator](docs/screenshots/back-alley-brawl.png)
+![Returning to Ocean View in Lance’s car during Back Alley Brawl](docs/screenshots/back-alley-brawl.png)
 
 ![Opening cutscene running in the PS1 emulator](docs/screenshots/opening-story.png)
 
@@ -82,7 +82,7 @@ The disc contains the 105 original IFP packages from the loose animation file an
 
 On foot, press Start for the animation catalog. Left or Right selects a clip, Up or Down changes packages, Cross loads the selected Tommy preview from CD, and Start closes the catalog. The 342 compatible previews use up to 16 baked poses per clip. The original animation data retains full temporal resolution. Cutscene rigs and props require their corresponding scene players.
 
-The clock advances one game minute per real second. L2 advances six hours and L1 cycles the seven imported timecycle tables. Sky and ambient shading interpolate between hourly entries. The renderer selects nearby exterior lights from the citywide retail placements. Traffic signals cycle at intersections, and cars use the headlight and taillight positions in their original models. Braking at speed produces tyre smoke, and a fresh dent emits impact sparks. The complete particle configuration and texture dictionary are on disc. Smoke, skid marks, explosions and blood pools use untextured primitives. Only the corona sprite is needed from the particle dictionary for lights.
+The clock advances one game minute per real second. Hold Select and tap L2 to advance six hours (keyboard: hold V and tap Q). Hold Select and tap L1 to cycle the seven imported timecycle tables (keyboard: hold V and tap Left Alt or Option). Sky and ambient shading interpolate between hourly entries. The renderer selects nearby exterior lights from the citywide retail placements. Traffic signals cycle at intersections, and cars use the headlight and taillight positions in their original models. Braking at speed produces tyre smoke, and a fresh dent emits impact sparks. The complete particle configuration and texture dictionary are on disc. Smoke, skid marks, explosions and blood pools use untextured primitives. Only the corona sprite is needed from the particle dictionary for lights.
 
 The actor bank contains the registered vehicle and pedestrian assets, shared wheels and additional character/cutscene assets. The northern block displays a parked Taxi and Sentinel and two pedestrians walking short sidewalk routes. The parked cars use rectangular contact bounds. Elsewhere on exterior streets, cars and pedestrians follow the retail route graph. The opening mission routes use imported script data. The build imports the original main.scm and indexes all 97 mission blocks, including vehicle jobs and races. Later missions still need executable PS1 gameplay logic.
 

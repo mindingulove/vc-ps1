@@ -55,7 +55,7 @@ static void blast(int x,int y,int z,int model){
         if(!god_mode)run.health=bound(run.health-bound(130-distance/3,0,100),0,100);
         play_sound(3,SND_BUMP,0x3600);
     }
-    for(int i=0;i<2;i++){
+    for(int i=0;i<STREET_PEDS;i++){
         struct PedBody *p=ped_bodies+i;
         dx=p->x-x;dy=p->y-y;
         if(p->active && abs(dx)<4*UNIT && abs(dy)<4*UNIT && abs(p->z-z)<2*UNIT && dx*dx+dy*dy<16*UNIT*UNIT){
@@ -74,8 +74,8 @@ static void engine_tick(int model,int x,int y,int z){
 }
 
 static void draw_pools(void){
-    static int marked[2];
-    for(int i=0;i<2;i++){
+    static int marked[STREET_PEDS];
+    for(int i=0;i<STREET_PEDS;i++){
         const struct PedBody *p=ped_bodies+i;
         if(p->active && p->damage>=100 && !hood_rides[i].start){
             if(!marked[i])blood_pool(p->x,p->y,p->z);

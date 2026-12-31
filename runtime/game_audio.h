@@ -12,6 +12,7 @@ static void play_sound(int channel,int address,int rate,int volume){
 }
 #include "vehicle_audio.h"
 static int road_volume[2],road_pitch[2];
+static int responder_pitch[2],responder_volume[2];
 static int police_volume,medical_volume,player_siren,siren_owner=-1;
 static void motor_voice(int voice,int sample,int volume,int pitch){
     static int playing[24]; // Sample index plus one, zero while silent.
@@ -75,8 +76,8 @@ static void vehicle_audio(int buttons,int edge,int paused){
     int pv=paused?0:police_volume, av=paused?0:medical_volume;
     for(int i=0;i<2;i++)
         motor_voice(14+i,vehicle_sample_ids[handling_id(traffic_models[i])],paused?0:road_volume[i],road_pitch[i]);
-    motor_voice(10,vehicle_sample_ids[25],pv/2,250);
-    motor_voice(11,vehicle_sample_ids[15],av/2,220);
+    motor_voice(10,vehicle_sample_ids[25],paused?0:responder_volume[0],responder_pitch[0]);
+    motor_voice(11,vehicle_sample_ids[15],paused?0:responder_volume[1],responder_pitch[1]);
     motor_voice(9,POLICE_SAMPLE,player_siren && id!=15?0x2700:pv,256);
     motor_voice(12,AMBULANCE_SAMPLE,player_siren && id==15?0x2700:av,256);
     motor_voice(13,vehicle_sample_ids[id>=0?id:10],driving && id>=0?(gas?0x2200:0x1700):0,

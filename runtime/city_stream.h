@@ -13,7 +13,7 @@ struct CityCell {
     short ground_top[64];
     const struct CityFloor *floor;
     const struct RouteNode *nodes;
-    int count,x,y,valid,coastal,retired,has_deck,has_lod;
+    int count,x,y,valid,coastal,retired,has_deck,has_lod,neon_start;
 };
 static struct CityCell city_cells[9];
 static struct MeshBounds city_bounds[CITY_GROUP_STORAGE];
@@ -106,7 +106,8 @@ static int publish_cell(int slot,int x,int y){
     struct CityCell *c=city_cells+slot;
         unsigned baked=page_input[0]>>31,np=page_input[0]&0x7fffffffu,nf=page_input[1],nn=page_input[2];
         int id=city_id(x,y);
-        if(id<0 || page_input[3]!=(unsigned)id)return 0;
+        if(id<0 || (page_input[3]&65535)!=(unsigned)id || (page_input[3]>>16)>nf)return 0;
+        int neon_start=(int)(page_input[3]>>16)-1;
         unsigned valid_bytes=city_index[id].count*2048u;
         if(valid_bytes>sizeof(page_input) || np>COUNT(screen) || nf>valid_bytes/sizeof(struct Face) || nn>255)return 0;
         unsigned points=16+32+2048+6144,faces=points+8*np,nodes=(faces+sizeof(struct Face)*nf+3)&~3u;
@@ -139,6 +140,7 @@ static int publish_cell(int slot,int x,int y){
                               (const struct Face*)(dst+faces-floor_start),np,nf};
         c->nodes=(const struct RouteNode*)(dst+nodes-floor_start);c->count=nn;
         c->road=(const struct RoadTri*)(dst+first_size+4);
+        c->neon_start=neon_start;
         c->has_deck=0;
         for(unsigned i=0;i<count;i++)if(c->road[i].material>=260){c->has_deck=1;break;}
         c->coastal=count && c->road[count-1].material>=256;
@@ -173,8 +175,19 @@ static void city_tick(int pause_requests,int px,int py,int heading,int preview,i
         if(city_compressed){
             struct CityEntry e=city_index[city_id(loading_x,loading_y)];
             unsigned size=*city_compressed;
-            if(size>e.stored*2048u-4 || !inflate_arrival((unsigned char*)page_input,e.count*2048u,
-                     (const unsigned char*)(city_compressed+1),size)){loading_slot=-1;return;}
+            if(size>e.stored*2048u-4){loading_slot=-1;return;}
+            const unsigned char *source=(const unsigned char*)(city_compressed+1);
+            if(city_compressed==page_input){
+                // The CD read finishes in staging RAM. Borrow the GPU packet tail
+                // only for the synchronous decode between frames.
+                unsigned words=(size+3)/4;
+                if(words>COUNT(command_arena.cd_words)){loading_slot=-1;return;}
+                uint32_t *tail=command_arena.cd_words+COUNT(command_arena.cd_words)-words;
+                fence_packet_write(tail,words*4);
+                memcpy(tail,source,size);
+                source=(const unsigned char*)tail;
+            }
+            if(!inflate_arrival((unsigned char*)page_input,e.count*2048u,source,size)){loading_slot=-1;return;}
         }
         loading_slot=-1;
         // Give visible buildings a CD read between neighboring terrain cells.
@@ -214,18 +227,13 @@ static void city_tick(int pause_requests,int px,int py,int heading,int preview,i
     if(id>=0){
         int slot=slot_at(x,y);CdlLOC pos;
         struct CityEntry e=city_index[id];
-        unsigned start=COUNT(command_arena.cd_words)-e.stored*512u;
-        // Small cells fit both the decoded mesh and the pending compressed
-        // read in page_input. Keep the whole draw buffer available during IO.
-        int shared_draw=e.stored<e.count && (unsigned)(e.stored+e.count)>COUNT(page_input)/512;
-        city_compressed=e.stored>=e.count?0:shared_draw?command_arena.cd_words+start:
-                        page_input+COUNT(page_input)-e.stored*512u;
+        city_compressed=NULL;
+        if(e.stored<e.count){
+            city_compressed=(unsigned)(e.stored+e.count)<=COUNT(page_input)/512 ?
+                page_input+COUNT(page_input)-e.stored*512u : page_input;
+        }
         CdIntToPos(CdPosToInt(&city_file.pos)+e.sector,&pos);
         if(select_data_location("CITY.BIN",&pos) && diag_read(e.stored,city_compressed?city_compressed:page_input,CdlModeSpeed,1)){
-            if(shared_draw){
-                packet_limit=start*4/sizeof(*packets);
-                if(packet_limit<body_cache_end)body_cache_frame=-2;
-            }
             // The read targets staging memory. Keep the previous cell visible until publication.
             loading_slot=slot;loading_x=x;loading_y=y;
         }

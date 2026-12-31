@@ -59,20 +59,43 @@ with (out / "player_packed.h").open("w") as f:
     print(header[:start], *definitions, sep="\n", file=f)
     print("static const unsigned short pose_vertex[]={"+",".join(map(str,remap))+"};",file=f)
     print("struct PackedPosePoint {signed char x,y,z;};", file=f)
-    # Store one original pose for each four-frame block and encode the other
-    # poses relative to it. Any pose takes at most one decompression to seek.
+    # Pick shared reference poses by the bytes their deltas save. Each
+    # frame still needs at most one decode, including nonsequential seeks.
     raw=[b"".join(struct.pack("<3b",*point) for point in frame) for frame in zip(*tracks)]
+    def encode_delta(frame, base):
+        delta=bytes((a-b)&255 for a,b in zip(frame,base))
+        return lz4.block.compress(delta,mode="high_compression",store_size=False)
+    costs=[[len(encode_delta(frame,base)) for base in raw] for frame in raw]
+    refs=list(range(len(raw)))
+    keys=set()
+    sizes=[len(frame) for frame in raw]
+    while True:
+        gains=[sum(max(0,sizes[i]-costs[i][j]) for i in range(len(raw)) if i not in keys and i!=j)
+               - (len(raw[j])-sizes[j]) if j not in keys else -1 for j in range(len(raw))]
+        key=gains.index(max(gains))
+        if gains[key]<=0:break
+        keys.add(key)
+        refs[key]=key
+        sizes[key]=len(raw[key])
+        for i in range(len(raw)):
+            if i not in keys and costs[i][key]<sizes[i]:
+                refs[i]=key
+                sizes[i]=costs[i][key]
+    assert len(refs)<=256
+    print("static const unsigned char pose_reference[]={"+",".join(map(str,refs))+"};",file=f)
     data=bytearray()
     offsets=[]
     for i,frame in enumerate(raw):
         offsets.append(len(data))
-        if i%4:
-            base=raw[i-i%4]
-            delta=bytes((a-b)&255 for a,b in zip(frame,base))
-            packed=lz4.block.compress(delta,mode="high_compression",store_size=False)
-            assert lz4.block.decompress(packed,uncompressed_size=len(frame))==delta
+        if refs[i]==i:
+            data.extend(frame)
+        else:
+            base=raw[refs[i]]
+            assert refs[refs[i]]==refs[i]
+            packed=encode_delta(frame,base)
+            delta=lz4.block.decompress(packed,uncompressed_size=len(frame))
+            assert bytes((x+y)&255 for x,y in zip(delta,base))==frame
             data.extend(packed)
-        else:data.extend(frame)
     offsets.append(len(data))
     print(f"#define POSE_TRACKS {len(tracks)}",file=f)
     print("static const unsigned int pose_offsets[]={"+",".join(map(str,offsets))+"};",file=f)

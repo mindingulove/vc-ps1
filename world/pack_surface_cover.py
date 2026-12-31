@@ -16,7 +16,7 @@ out = root / "build/disc"
 paths = json.loads((world / "city-images.json").read_text())
 street = {int(line.split()[0]) for line in (world / "road-ids.txt").read_text().splitlines()}
 cover_images = [i for i, p in enumerate(paths) if
-                (i in street or Path(p).stem in {"bow_church_grass_gen", "bow_church_dirt_to_wall"})
+                (i in street or Path(p).stem.startswith("ws_alley_conc") or Path(p).stem in {"bow_church_grass_gen", "bow_church_dirt_to_wall","grass_128hv","grassgrn256","whitesand_256"})
                 and not any(s in Path(p).stem for s in ("seawall", "dockwall"))]
 source = np.memmap(world / "city-mesh.raw", mode="r", dtype=[("p", "<f4", (3, 3)), ("color", "u1", 4)])
 materials = np.memmap(world / "city-material.raw", mode="r", dtype=[("uv", "<f4", 6), ("id", "<u4")])
@@ -74,9 +74,27 @@ depot_wall_ids = {i for i,path in enumerate(paths) if Path(path).stem in {
     "bow_dryclean_wall_upr", "bow_dryclean_wall_upr_crnr", "pinkbuildmidwall1_256", "highwallbig1_256"}}
 closed_walls = {}
 for model,((name,_),(first,count)) in enumerate(zip(models,ranges,strict=True)):
-    if name in {"stardepot","starblocks03"}:
+    if name=="wshbuildws2326":
+        ids=materials["id"][first:first+count]
+        closed_walls[model]={face_key(t) for t,i in zip(source["p"][first:first+count],ids) if Path(paths[i]).stem.startswith("fountain")}
+    elif name in {"stardepot","starblocks03"}:
         ids = materials["id"][first:first+count]
         closed_walls[model] = {face_key(t) for t in source["p"][first:first+count][np.isin(ids,list(depot_wall_ids))]}
+
+# Attribute shop furniture to its enclosure. From outside, the walls occlude
+# the fittings. Inside, the normal per-triangle depth order applies.
+interiors = {}
+with (out/"shop_bounds.h").open("w") as header:
+    print("static const struct {short placement,x0,y0,x1,y1;} shop_bounds[]={",file=header)
+    for model,((name,_),(first,count)) in enumerate(zip(models,ranges,strict=True)):
+        if name not in {"wash_ammu","wash_hardwares"}:continue
+        points=source["p"][first:first+count]
+        ids=materials["id"][first:first+count]
+        exterior={"","coinlaundryblank256","greenwall2","roof12l","bow_dryclean_wall_lwr","highshopwall1256","tool_store"}
+        interiors[model]={face_key(t) for t,i in zip(points,ids) if Path(paths[i]).stem not in exterior}
+        bounds=[*np.floor(points[:,:,:2].min((0,1))).astype(int),*np.ceil(points[:,:,:2].max((0,1))).astype(int)]
+        print("{%d,%d,%d,%d,%d},"%(model,*bounds),file=header)
+    print("};",file=header)
 
 marked = 0
 with (out/"building-drive.bin").open("r+b") as bank:
@@ -99,8 +117,22 @@ with (out/"building-drive.bin").open("r+b") as bank:
         sx = np.clip(xy[:,:,0],0,heights.shape[1]-1)
         sy = np.clip(xy[:,:,1],0,heights.shape[0]-1)
         surface = heights[sy,sx]
-        under = (surface>samples[:,:,2]+.25).sum(axis=1)>=3
+        # A wall at the edge of a walk can stand between grid sample centres.
+        # Its buried portion belongs behind the walk when viewed from above.
+        normal = np.cross(tri[:,1]-tri[:,0],tri[:,2]-tri[:,0])
+        wall = abs(normal[:,2]) < .2*np.linalg.norm(normal[:,:2],axis=1)
+        local = surface[wall].copy()
+        wy,wx = sy[wall],sx[wall]
+        for dx,dy in ((-1,0),(1,0),(0,-1),(0,1)):
+            np.maximum(local,heights[np.clip(wy+dy,0,heights.shape[0]-1),np.clip(wx+dx,0,heights.shape[1]-1)],out=local)
+        surface[wall] = local
+        under = (surface>samples[:,:,2]+np.where(wall,.025,.25)[:,None]).sum(axis=1)>=3
         select = under & np.isin(tex,[254,253,57])
+        if model in interiors:
+            for j in np.flatnonzero((tex==254)&~select):
+                if face_key(tri[j]) in interiors[model]:tex[j]=43
+            bank.seek(start+2600+n*8)
+            bank.write(faces)
         if model in closed_walls:
             for j in np.flatnonzero(tex==254):
                 if face_key(tri[j]) in closed_walls[model]:
@@ -123,14 +155,20 @@ with (out/"building-drive.bin").open("r+b") as bank:
                 bank.write(faces)
         if not np.any(select):
             continue
-        # Remember the exterior grade in the spare upper six bits of the
-        # first vertex's representative index. Keep all packed record sizes.
+        # Two representative indices have six free bits each. Tall towers
+        # can put the page origin well over 32 metres above the sidewalk.
         grade = np.median(surface[select][np.isfinite(surface[select])])
-        grade = int(np.clip(np.ceil(grade-offset[2]),-32,31))
-        pad = (int(vertices[0,3])&1023)|((grade&63)<<10)
+        grade = int(np.ceil(grade-offset[2]))
+        low = (grade+32)%64-32
+        high = (grade-low)//64
+        if not -32<=high<=31:
+            raise ValueError(f"Unrepresentable cover grade {grade} on page {sector}")
+        pad = (int(vertices[0,3])&1023)|((low&63)<<10)
         tex[select] = np.choose(np.searchsorted([57,253,254],tex[select]),[48,49,50])
         bank.seek(start+2600+6)
         bank.write(struct.pack("<H",pad))
+        bank.seek(start+2600+8+6)
+        bank.write(struct.pack("<H",(int(vertices[1,3])&1023)|((high&63)<<10)))
         bank.seek(start+2600+n*8)
         bank.write(faces)
         bank.seek(start+6)

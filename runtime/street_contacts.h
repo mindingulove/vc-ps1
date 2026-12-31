@@ -29,11 +29,12 @@ static void find_posts(int x,int y){
         if(abs(posts[i].y-y)<84*64)nearby_posts[nearby_post_count++]=i;
 }
 struct PedBody {int active,x,y,z,offset_x,offset_y,down_until,angle,damage;};
-static struct PedBody ped_bodies[2];
-static int flee_steps[2];
-static struct HoodRide {int start,side,owner;} hood_rides[2];
+enum { STREET_PEDS=6 };
+static struct PedBody ped_bodies[STREET_PEDS];
+static int flee_steps[STREET_PEDS];
+static struct HoodRide {int start,side,owner;} hood_rides[STREET_PEDS];
 static struct PedBody *pedestrian_at(int x,int y,int height){
-    for(int i=0;i<2;i++){
+    for(int i=0;i<STREET_PEDS;i++){
         const struct PedBody *p=ped_bodies+i;
         int dx=x-p->x,dy=y-p->y;
         if(p->active && !p->down_until && abs(p->z-height)<80 && abs(dx)<35 && abs(dy)<35 && dx*dx+dy*dy<35*35)return ped_bodies+i;
@@ -60,7 +61,7 @@ static void movable_contacts(int x,int y,int h){
         run.hits++;run.solid_hits++;run.solid_kind=12;
         run.speed-=run.speed/4;
     }
-    for(int i=0;i<2;i++){
+    for(int i=0;i<STREET_PEDS;i++){
         struct PedBody *p=ped_bodies+i;
         int dx=p->x-x,dy=p->y-y;
         if(!p->active || p->damage>=100 || abs(dx)>220 || abs(dy)>220 || abs(p->z-(chassis_height-40))>90)continue;

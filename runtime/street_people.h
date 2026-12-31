@@ -1,5 +1,3 @@
-struct StreetModel { const struct Point *points; const struct Face *faces; int np,nf; };
-#include "street_actors.h"
 #include "route_actors.h"
 #include "drivers.h"
 #include "story_passenger.h"
@@ -65,13 +63,13 @@ static const struct Wheel *rear_track_wheel(int side){
     return (axle[0].x>0)==side?axle:axle+1;
 }
 // Rebuild from the rest pose when an impact or a mesh change invalidates the cached dent.
-static struct Point damaged_near[COUNT(sentinel_near_poses[0])];
+
 
 _Static_assert(COUNT(bfybe_poses[0])<=COUNT(damaged_near) && COUNT(bmybe_poses[0])<=COUNT(damaged_near),"falling pedestrian capacity");
 _Static_assert(COUNT(taxi_near_poses[0])<=COUNT(sentinel_near_poses[0]),"near car capacity");
 _Static_assert(COUNT(sentinel_poses[0])<=COUNT(taxi_poses[0]),"far car capacity");
 _Static_assert(COUNT(bfybe_punch)==COUNT(bfybe_poses[0]) && COUNT(bmybe_punch)==COUNT(bmybe_poses[0]),"combat pose vertex order");
-static int last_actor=-1;
+
 static const struct Point *traffic_points(int i,int close,const struct StreetModel *model){
     static int revision,last_lod;
     const struct TrafficImpact *p=impacted_cars+i;
@@ -91,10 +89,11 @@ static const struct Point *traffic_points(int i,int close,const struct StreetMod
     }
     return dst;
 }
-static void roll_struck_car(struct TrafficImpact *p,int owner){
+static void roll_struck_car(struct TrafficImpact *p,int i){
+    int owner=traffic_models[i];
     if(!p->vx && !p->vy)return;
     int x=p->x+p->vx,y=p->y+p->vy,s=isin(p->angle),c=icos(p->angle);
-    if(traffic_overlaps_player(owner,x,y,p->z,p->angle)){p->vx=p->vy=0;return;}
+    if(traffic_pair_contact(i,x,y,p->z,p->angle,roster_ids[owner]) || traffic_overlaps_player(owner,x,y,p->z,p->angle)){p->vx=p->vy=0;return;}
     for(int j=0;j<4;j++){
         int side=(j&1)?58:-58,end=(j&2)?139:-139;
         struct GroundSample g=surface_at(x+((c*side+s*end)>>12),y+((c*end-s*side)>>12));
@@ -216,9 +215,76 @@ static int fight_ped(int slot,struct PedBody *p,int now,int *x,int *y,int *z,int
     return t<PED_HIT_START?t*256/PED_HIT_START:bound((2*PED_HIT_END-t)*256/PED_HIT_END,0,256);
 }
 
+static unsigned traffic_sprite_mask;
+static int draw_traffic_sprite(int owner,int model,int side,int forward){
+    if(fx_count>=COUNT(fx_packets))return 0;
+    const struct TrafficBounds *box=traffic_bounds+model;
+    int distance=root_int(side*side+forward*forward);
+    if(!distance)return 0;
+    int width=4*(box->width*abs(forward)+box->length*abs(side))/distance;
+    int height=bound(dynamics[model].height,48,220);
+    struct Point anchors[]={{0,4*box->center,height,0},{0,4*box->center,0,0}};
+    struct Screen ends[2];project(anchors,ends,2);
+    if(ends[0].depth<NEAR_PLANE || ends[1].depth<NEAR_PLANE)return 0;
+    int w=bound(width*170/ends[1].depth,1,319),x=ends[1].x;
+    int top=ends[0].y,bottom=ends[1].y;
+    if(x+w<0 || x-w>=320 || bottom<0 || top>=240 || top>=bottom)return 0;
+    int view=abs(side)*2<abs(forward)?(forward<0?0:1):
+             abs(forward)*2<abs(side)?2:forward<0?3:4;
+    const struct TextureTile *tile=traffic_tiles;
+    int u=tile->u+16*(view%3),v=tile->v+16*(view/3);
+    int left=u+(side<0?15:0),right=u+(side<0?0:15);
+    struct FxSprite *packet=fx_packets+fx_count++;
+    POLY_FT4 *q=&packet->quad;
+    int paint=owner<0?paint_pairs[paint_spans[model][0]][0]:traffic_paint[owner];
+    if(owner>=0 && ambient_request[owner]>=0)
+        paint=paint_pairs[paint_spans[model][0]+paint_counter[model]][0];
+    const unsigned char *rgb=retail_palette[paint];
+    setPolyFT4(q);
+    setRGB0(q,street_shade*(48+rgb[0]*3/4)>>8,street_shade*(48+rgb[1]*3/4)>>8,street_shade*(48+rgb[2]*3/4)>>8);
+    setXY4(q,x-w,top,x+w,top,x-w,bottom,x+w,bottom);
+    setUV4(q,left,v,right,v,left,v+15,right,v+15);
+    q->tpage=tile->page;q->clut=tile->clut;
+    submit_sprite(packet,bound(ends[1].depth/4,1,BUCKETS/2-1));
+    return 1;
+}
+
+static unsigned ped_sprite_mask;
+
+static int draw_ped_sprite(int model,int pose,int side,int forward){
+    // Match the bake's bottom-center origin and eight world units per texel.
+    static const struct Point anchors[]={{0,0,128,0},{0,0,0,0}};
+    struct Screen ends[2];
+    project(anchors,ends,2);
+    if(ends[0].depth<NEAR_PLANE || ends[1].depth<NEAR_PLANE)return 0;
+    int top_w=(48*170+ends[0].depth/2)/ends[0].depth;
+    int foot_w=(48*170+ends[1].depth/2)/ends[1].depth;
+    // Keep a torso texel between the transparent margins at long range.
+    if(top_w<2)top_w=2;
+    if(foot_w<2)foot_w=2;
+    int tl=ends[0].x-top_w,tr=ends[0].x+top_w;
+    int bl=ends[1].x-foot_w,br=ends[1].x+foot_w;
+    int top=ends[0].y,bottom=ends[1].y;
+    if((tr<0 && br<0) || (tl>=320 && bl>=320) || bottom<0 || top>=240 || top>=bottom)return 0;
+    int view=abs(side)>abs(forward)?(side>0?1:3):(forward>=0?0:2);
+    const struct TextureTile *tile=ped_tiles+model;
+    int u=tile->u+12*(view+4*(pose&1)),v=tile->v+16*(pose>>1);
+    struct FxSprite *packet=fx_packets+fx_count++;
+    POLY_FT4 *p=&packet->quad;
+    setPolyFT4(p);setRGB0(p,street_shade,street_shade,street_shade);
+    setXY4(p,tl,top,tr,top,bl,bottom,br,bottom);
+    setUV4(p,u,v,u+11,v,u,v+15,u+11,v+15);
+    p->tpage=tile->page;p->clut=tile->clut;
+    submit_sprite(packet,bound((ends[0].depth+ends[1].depth)/8,1,BUCKETS/2-1));
+    return 1;
+}
+
 static void street_people(void){
     static unsigned retry_full[2];
     int visible=0,near_mask=0;
+    unsigned previous_traffic=traffic_sprite_mask;traffic_sprite_mask=0;
+    unsigned previous_sprites=ped_sprite_mask;
+    ped_sprite_mask=0;
     memset(ambient_travel,0,sizeof(ambient_travel));
     int px=run.on_foot?run.player_x:run.x,py=run.on_foot?run.player_y:run.y;
     int routes=!detailed(px,py);
@@ -228,10 +294,13 @@ static void street_people(void){
     if(routes!=last_routes){
         if(run.story_step==12)run.lance_car=-1;
         target_owner=-1;
-        for(int k=0;k<2;k++){impacted_cars[k]=(struct TrafficImpact){0};if(!ped_bodies[k].down_until){ped_bodies[k]=(struct PedBody){0};flee_steps[k]=0;}}
-        for(int k=0;k<4;k++)walkers[k].active=0;
+        memset(impacted_cars,0,sizeof(impacted_cars));
+        for(int k=0;k<STREET_PEDS;k++)if(!ped_bodies[k].down_until){
+            ped_bodies[k]=(struct PedBody){0};flee_steps[k]=0;
+        }
+        for(unsigned k=0;k<COUNT(walkers);k++)walkers[k].active=0;
         was_active[0]=was_active[1]=0;
-        counter_until[0]=counter_until[1]=0;
+        memset(counter_until,0,sizeof(counter_until));
         last_routes=routes;
     }
     road_volume[0]=road_volume[1]=0;
@@ -256,17 +325,18 @@ static void street_people(void){
             }
         }
     }
-    if(routes)update_routes(px,py);
+    update_routes(px,py,routes?0:4);
 
     static int last_x[2],last_y[2],wheel_angle[2],local_tick[2];
     int clock=VSync(-1);
-    for(int k=0;k<2;k++)ped_bodies[k].active=0;
-    for(int i=0;i<6;i++){
-        int driver=i>=4;
-        if(driver && !pulled_drivers[i&1].active)continue;
-        if(i<2 && ambient_request[traffic_models[i]]>=0)continue;
-        int index=i&1,x=park_x[index],y=park_y[index],angle=120,pose=0;
-        if(!routes && py<32*UNIT){
+    for(int k=0;k<STREET_PEDS;k++)ped_bodies[k].active=0;
+    for(int i=0;i<2+STREET_PEDS+2;i++){
+        int driver=i>=2+STREET_PEDS;
+        int index=driver?i-2-STREET_PEDS:i>=2?i-2:i;
+        if(driver && !pulled_drivers[index].active)continue;
+        int variant=index&1;
+        int x=park_x[variant],y=park_y[variant],angle=120,pose=0;
+        if(!routes && i<4 && py<32*UNIT){
             // Southern block has its own sidewalk and traffic before the northern page arrives.
             y=(-16+index*23)*UNIT;
             if(i<2){
@@ -294,7 +364,7 @@ static void street_people(void){
         }else if(i==3 && (run.story_step==10 || run.story_step==26 || run.story_step==30)){
             const struct MissionStop *alley=mission_stops+run.story_step-1;
             x=alley->x;y=alley->y;z=alley->z;pose=0;
-        }else if(routes){
+        }else if(routes || i>=4){
             const struct RouteActor *a=walkers+i;if(!a->active && !(i<2 && impacted_cars[i].active) && !(i>=2 && ped_bodies[index].down_until))continue;
             x=a->x;y=a->y;z=a->z;angle=a->angle;pose=i<2?0:((clock>>3)&3);
         }else z=surface_at(x,y).height;
@@ -320,7 +390,7 @@ static void street_people(void){
         }
         if(i<2){
             struct TrafficImpact *impact=impacted_cars+i;
-            if(impact->active){roll_struck_car(impact,traffic_models[i]);x=impact->x;y=impact->y;z=impact->z;angle=impact->angle;}
+            if(impact->active){roll_struck_car(impact,i);x=impact->x;y=impact->y;z=impact->z;angle=impact->angle;}
             else impact->angle=angle;
             int dx=x-last_x[i],dy=y-last_y[i];
             if(abs(dx)+abs(dy)<4*64){
@@ -339,7 +409,7 @@ static void street_people(void){
         if(i>=2){
             struct PedBody *p=driver?pulled_drivers+index:ped_bodies+index;
             if(driver && run.frames>=p->down_until){
-                if(abs(p->x-px)+abs(p->y-py)>40*UNIT){p->active=0;continue;}
+                if(abs(p->x-px)>110*UNIT || abs(p->y-py)>110*UNIT){p->active=0;continue;}
                 int nx=p->x+(isin(p->angle)*9>>12),ny=p->y+(icos(p->angle)*9>>12);
                 struct GroundSample ground=ground_query(nx,ny,1,p->z);
                 if(ground.kind && ground.kind!=3 && abs(ground.height-p->z)<32){
@@ -347,8 +417,8 @@ static void street_people(void){
                 }else p->angle=(p->angle+512)&4095;
                 x=p->x;y=p->y;z=p->z;pose=(run.frames>>1)&3;angle=p->angle;
             }else if(p->damage>=100 && (abs(px-p->x)>110*64 || abs(py-p->y)>110*64)){
-                if(!driver)hood_rides[index].start=0;
-                *p=(struct PedBody){0};walkers[i].active=0;continue;
+                if(!driver){hood_rides[index].start=0;walkers[i].active=0;}
+                *p=(struct PedBody){0};continue;
             }
             if(!driver && hood_rides[index].start)ride_hood(index,p);
             if(p->down_until && (!driver || run.frames<p->down_until)){
@@ -400,7 +470,9 @@ static void street_people(void){
                     pose=(run.frames>>1)&3;
                     flee_steps[index]--;
                 }
-                clear_car(&x,&y,z,run.x,run.y,chassis_height-40,isin(run.heading),icos(run.heading));
+                // Vehicle movement resolves bumper impacts. Moving a walker
+                // beyond the bumper here lets the car push them indefinitely.
+                if(abs(run.speed)<12)clear_car(&x,&y,z,run.x,run.y,chassis_height-40,isin(run.heading),icos(run.heading));
                 for(int j=0;j<2;j++){
                     const struct TrafficHull *car=traffic_hulls+j;
                     if(car->active)clear_car(&x,&y,z,car->x,car->y,car->z,car->s,car->c);
@@ -414,7 +486,7 @@ static void street_people(void){
         int dx=x-cam_x,dy=y-cam_y;
         int ahead=(dx*cam_s+dy*cam_c)>>12,lateral=(dx*cam_c-dy*cam_s)>>12;
         int extent=i<2?vehicle_half(traffic_models[i],0)+vehicle_half(traffic_models[i],1):110;
-        if(ahead< -extent || ahead>(i<2?68:38)*64+extent || abs(lateral)>ahead+2*extent)continue;
+        if(ahead< -extent || ahead>(i<2?128:96)*UNIT+extent || abs(lateral)>ahead+2*extent)continue;
 
         MATRIX m=world_view;
         int s=isin(angle),c=icos(angle);
@@ -424,6 +496,29 @@ static void street_people(void){
             m.m[j][0]=(a*c-b*s)>>12;m.m[j][1]=(a*s+b*c)>>12;
         }
         configure_view(&m);
+        if(i<2){
+            int owner=traffic_models[i],pending=ambient_request[owner];
+            int range=(previous_traffic&(1u<<i)?39:45)*UNIT;
+            if(pending>=0 || dx*dx+dy*dy>=range*range){
+                int side=(dx*c-dy*s)>>12,forward=(dx*s+dy*c)>>12;
+                if(draw_traffic_sprite(owner,pending>=0?pending:handling_id(owner),side,forward)){
+                    traffic_sprite_mask|=1u<<i;visible|=1<<i;continue;
+                }
+                if(pending>=0)continue;
+            }
+        }
+        if(i>=2 && !fall && !punch_weight && m.t[2]>2*UNIT && fx_count<COUNT(fx_packets)){
+            int slot=i-2;
+            int range=((previous_sprites&(1u<<slot))?18:20)*UNIT;
+            if(dx*dx+dy*dy>=range*range){
+                int side=(dx*c-dy*s)>>12,forward=(dx*s+dy*c)>>12;
+                if(draw_ped_sprite(driver?0:variant,pose,side,forward)){
+                    ped_sprite_mask|=1u<<slot;
+                    visible|=1<<(2+index);
+                }
+                continue;
+            }
+        }
         if(i<2 && roster_ids[traffic_models[i]]>=0){
             int owner=traffic_models[i];
             for(int r=0;r<3;r++)m.t[r]+=m.m[r][2]*roster_lift[roster_ids[owner]]>>12;
@@ -483,10 +578,10 @@ static void street_people(void){
             traffic_groups=index?sentinel_groups:taxi_groups;
             traffic_group_count=index?COUNT(sentinel_groups):COUNT(taxi_groups);
         }
-        const struct StreetModel *actor=street_models+(driver?2:i<2?index:i)+(close?4:0);
+        const struct StreetModel *actor=street_models+(driver?2:i<2?index:2+variant)+(close?4:0);
         struct Mesh mesh={actor->points+pose*actor->np,actor->faces,actor->np,actor->nf};
         if(punch_weight){
-            const signed char (*contact)[3]=index?bmybe_punch:bfybe_punch;
+            const signed char (*contact)[3]=variant?bmybe_punch:bfybe_punch;
             for(int n=0;n<mesh.points_n;n++){
                 struct Point v=mesh.points[n];
                 v.x+=(contact[n][0]-v.x)*punch_weight>>8;
@@ -496,7 +591,7 @@ static void street_people(void){
             }
             mesh.points=damaged_near;last_actor=-1;
         }
-        if(fall)apply_fall(&mesh,!driver && index,thrown,fall);
+        if(fall)apply_fall(&mesh,!driver && variant,thrown,fall);
         if(i<2){
             if(!impacted_cars[i].empty && engine_hp[index+1])draw_seated_driver(index+1,&m,roster_lift[handling_id(index+1)]);
             engine_effects(index+1,52);

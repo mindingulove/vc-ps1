@@ -1,8 +1,10 @@
 """Build native PS1 texture pages, sharing exact pixel patterns and CLUTs."""
 from collections import Counter
 from pathlib import Path
+import json
 import re
 import struct
+from ped_sprites import sprite_sheet
 
 out = Path(__file__).resolve().parents[1] / "build/disc"
 uploads = []
@@ -141,6 +143,12 @@ for record in chunks((out/"ROADTEX.BIN").read_bytes(),2080):
     palette, packed = record[:32], record[32:]
     indices = [i for b in packed for i in (b&15,b>>4)]
     roads.append(tile(b''.join(palette[2*i:2*i+2] for i in indices)))
+# Resident and northern road batches share the streamed street paint.
+for bindings in ("block-road-bindings.txt","north-road-bindings.txt"):
+    for line in (out/bindings).read_text().splitlines():
+        texture, slot = map(int, line.split())
+        page, clut, u, v = roads[slot]
+        styles[texture] = (0xe2000000 | 24 | 24<<5 | (u//8)<<10 | (v//8)<<15, page, clut)
 overview = (out/"city-map.bin").read_bytes()
 map_palette = overview[:512]
 map_tiles = []
@@ -168,6 +176,40 @@ shape = b''.join(fx[base+y*128:base+y*128+8] for y in range(16))
 upload(0,480,4,16,shape)
 upload(256,480,16,1,fx[16384+corona*32:16416+corona*32])
 
+# Two 96x32 indexed sheets between the corona and the first streamed car skin.
+ped_tiles = []
+for index, name in enumerate(("bfybe", "bmybe")):
+    pixels, palette = sprite_sheet(actors, name, struct.unpack("<4096H", skin(actors, name+"_skin")))
+    x = 4+index*24
+    upload(x,480,24,32,pixels)
+    ped_tiles.append((16,palette_id(palette),x*4,224))
+
+# Five directional silhouettes share the 48x32 gap beside the pedestrian
+# sheets. Drawn at a few screen pixels, with body paint supplied by the car.
+traffic_sheet = bytearray(48*32)
+for view in range(5):
+    for y in range(16):
+        for x in range(16):
+            # Front, rear, side and two three-quarter views.
+            end = view in (0, 1)
+            cabin_left = (3 if end else 4) + max(0, 5-y)//2
+            cabin_right = 15-cabin_left if end else 12-max(0, 6-y)//2
+            color = 0
+            if 1 <= y <= 7 and cabin_left <= x <= cabin_right:
+                color = 4 if y < 3 or x in (cabin_left,cabin_right) else 2
+            if 7 <= y <= 13:
+                color = 4 if y < 10 else 3
+                if y == 13:color = 2
+                if view != 2 and y in (9,10):
+                    lamps = (1,2,13,14) if end else (1,2,6)
+                    if x in lamps:color = 5 if view in (0,3) else 6
+            if y >= 13 and x in (1,2,3,12,13,14):color = 1
+            traffic_sheet[(view//3*16+y)*48+view%3*16+x] = color
+traffic_pixels = bytes(a | b<<4 for a,b in zip(traffic_sheet[::2],traffic_sheet[1::2]))
+upload(52,480,12,32,traffic_pixels)
+traffic_palette = palette_id(struct.pack('<16H',0,0x8842,0xa108,0xd6b5,0xffff,0xe7ff,0x909f,*([0]*9)))
+traffic_tile = (16,traffic_palette,208,224)
+
 # Sector-aligned batches reuse the streaming scratch buffer at boot.
 for i, raw in enumerate(chunks((out/"landmark-textures.raw").read_bytes(),8192)):
     bind(tile(raw),115+i)
@@ -187,6 +229,26 @@ for atlas in chunks((out/"skyline.raw").read_bytes(),256+2048):
     upload(x,y,16,64,atlas[256:])
     skyline_tiles.append((x//64 | (y//256)<<4,cluts[0],(x%64)*4,y%256))
     skyline_palettes.append(cluts)
+
+# Subtiles use a wrapping 32px texture window and additive blending.
+neon_images, neon_materials = json.loads((out/"neon-materials.json").read_text())
+neon_styles = []
+# Last 32 scanlines, past the vehicle skins and corona CLUT on the
+# left, and past the final two streamed building mips on the right.
+neon_slots=iter([*range(272,320,8),*range(976,1024,8)])
+neon_by_pixels={}
+for raw in chunks((out/"neon-tiles.raw").read_bytes(),2048):
+    if raw not in neon_by_pixels:
+        x=next(neon_slots)
+        colors=struct.unpack("<1024H",raw)
+        palette=list(dict.fromkeys(colors))
+        indices=[palette.index(c) for c in colors]
+        packed=bytes(a|b<<4 for a,b in zip(indices[::2],indices[1::2]))
+        upload(x,480,8,32,packed)
+        clut=palette_id(struct.pack("<16H",*(palette+[0]*(16-len(palette)))))
+        window=0xe2000000|28|28<<5|((x%64)//2)<<10|28<<15
+        neon_by_pixels[raw]=(window,x//64|16|32,clut)
+    neon_styles.append(neon_by_pixels[raw])
 
 blob = bytearray()
 records, batches = [], []
@@ -215,9 +277,13 @@ with (out/"pixels.h").open("w") as h:
     print('#define PIXEL_VRAM_BYTES',sum(len(d) for _,d in uploads),file=h)
     print('#define PIXEL_FILE_BYTES',len(blob),file=h)
     table('struct RigidStyle rigid_styles[256]',[styles.get(i,(0,0,0)) for i in range(256)])
+    table('struct RigidStyle neon_styles[]',neon_styles[:len(neon_images)])
+    table('unsigned char neon_materials[][6]',neon_materials)
     table('struct TextureTile hud_icons[]',hud_icons)
     table('struct TextureTile hud_font[]',[hud_font])
     table('struct TextureTile radio_icons[]',radio_icons)
+    table('struct TextureTile ped_tiles[]',ped_tiles)
+    table('struct TextureTile traffic_tiles[]',[traffic_tile])
     table('struct RigidStyle road_styles[]',[(0xe2000000 | 24 | 24<<5 | (u//8)<<10 | (v//8)<<15,page,clut)
                                            for page,clut,u,v in roads])
     table('struct RigidStyle ground_styles[]',[(0xe2000000 | 24 | 24<<5 | (u//8)<<10 | (v//8)<<15,page,clut)

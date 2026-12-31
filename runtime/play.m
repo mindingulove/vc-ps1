@@ -3,6 +3,7 @@
 #include <stdio.h>
 #include <stdarg.h>
 #include <unistd.h>
+#include <fcntl.h>
 #include "libretro.h"
 #include "game_state.h"
 
@@ -12,6 +13,18 @@ static SDL_GameController *pad;
 static unsigned analog_device=RETRO_DEVICE_ANALOG,mouse_device=RETRO_DEVICE_MOUSE;
 static int mouse_dx,mouse_dy,wheel_ticks,wheel_direction,foot_mode,menu_mode;
 static int mouse_look=1;
+static const char *retail_directory;
+static int save_retail_card(void *card, size_t size, NSMutableData *previous, NSString *path) {
+    if (!memcmp(previous.bytes, card, size)) return 1;
+    NSData *image = [NSData dataWithBytesNoCopy:card length:size freeWhenDone:NO];
+    NSError *error = nil;
+    if (![image writeToFile:path options:NSDataWritingAtomic error:&error]) {
+        fprintf(stderr, "Memory card write failed: %s\n", error.localizedDescription.UTF8String);
+        return 0;
+    }
+    memcpy(previous.mutableBytes, card, size);
+    return 1;
+}
 
 
 static SDL_AudioDeviceID audio;
@@ -53,7 +66,7 @@ static bool environment(unsigned cmd,void *data){
         return true;
     }
     case RETRO_ENVIRONMENT_GET_SYSTEM_DIRECTORY:
-    case RETRO_ENVIRONMENT_GET_SAVE_DIRECTORY:*(const char**)data="build/disc";return true;
+    case RETRO_ENVIRONMENT_GET_SAVE_DIRECTORY:*(const char**)data=retail_directory ? retail_directory : "build/disc";return true;
     case RETRO_ENVIRONMENT_GET_CAN_DUPE:*(bool*)data=true;return true;
     default:return false;
     }
@@ -113,7 +126,20 @@ static int16_t input(unsigned port,unsigned dev,unsigned index,unsigned id){
     unsigned mouse=SDL_GetMouseState(NULL,NULL);
     int wheel=wheel_ticks?wheel_direction:0;
     int kb=0;
-    switch(id){
+    if (retail_directory) {
+        // Face buttons retain PlayStation positions on a physical pad.
+        static const SDL_Scancode keys[16] = {
+            SDL_SCANCODE_X, SDL_SCANCODE_Z, SDL_SCANCODE_TAB, SDL_SCANCODE_RETURN,
+            SDL_SCANCODE_UP, SDL_SCANCODE_DOWN, SDL_SCANCODE_LEFT, SDL_SCANCODE_RIGHT,
+            SDL_SCANCODE_C, SDL_SCANCODE_V, SDL_SCANCODE_Q, SDL_SCANCODE_E,
+            SDL_SCANCODE_A, SDL_SCANCODE_D, SDL_SCANCODE_UNKNOWN, SDL_SCANCODE_UNKNOWN
+        };
+        kb = key[keys[id]];
+#ifdef GTA1_LOW_POLY_CONTROLS
+        if (id == RETRO_DEVICE_ID_JOYPAD_SELECT) kb |= key[SDL_SCANCODE_V];
+        if (id == RETRO_DEVICE_ID_JOYPAD_X) kb = key[SDL_SCANCODE_F];
+#endif
+    } else switch(id){
     case RETRO_DEVICE_ID_JOYPAD_B:kb=menu_mode?key[SDL_SCANCODE_RETURN]:foot_mode?key[SDL_SCANCODE_LSHIFT]:key[SDL_SCANCODE_W]||key[SDL_SCANCODE_UP];break;
     case RETRO_DEVICE_ID_JOYPAD_Y:kb=menu_mode?key[SDL_SCANCODE_F]:foot_mode?key[SDL_SCANCODE_SPACE]:(key[SDL_SCANCODE_S]||key[SDL_SCANCODE_DOWN]);break;
     case RETRO_DEVICE_ID_JOYPAD_X:kb=!menu_mode&&(key[SDL_SCANCODE_F]||key[SDL_SCANCODE_RETURN]);break;
@@ -138,6 +164,8 @@ static int16_t input(unsigned port,unsigned dev,unsigned index,unsigned id){
     return SDL_GameControllerGetButton(pad,buttons[id]);
 }
 int main(int argc,char **argv){
+    retail_directory = getenv("PS1_RETAIL_SAVE_DIR");
+    if (retail_directory) mouse_look=0;
     if(argc!=2 || SDL_Init(SDL_INIT_VIDEO|SDL_INIT_AUDIO|SDL_INIT_GAMECONTROLLER))return 1;
     [NSApp setActivationPolicy:NSApplicationActivationPolicyRegular];
     const char *title=getenv("VC_WINDOW_TITLE");
@@ -156,9 +184,17 @@ int main(int argc,char **argv){
     // PCSX-ReARMed exposes card 1 through libretro save RAM. The frontend
     // owns persistence, including when the disc runs from a temporary folder.
     NSString *cardDir=[NSHomeDirectory() stringByAppendingPathComponent:@"Library/Application Support/Vice City PS1"];
+    if (retail_directory) cardDir=[NSString stringWithUTF8String:retail_directory];
     NSString *cardPath=[cardDir stringByAppendingPathComponent:@"slot1.mcd"];
     NSError *cardError=nil;
     [[NSFileManager defaultManager] createDirectoryAtPath:cardDir withIntermediateDirectories:YES attributes:nil error:&cardError];
+    if (retail_directory) {
+        NSString *lock=[cardDir stringByAppendingPathComponent:@"slot1.lock"];
+        if (open(lock.fileSystemRepresentation, O_CREAT | O_RDWR | O_EXLOCK | O_NONBLOCK, 0600) < 0) {
+            perror("Opening memory card lock");
+            return 5;
+        }
+    }
     size_t cardSize=retro_get_memory_size(RETRO_MEMORY_SAVE_RAM);
     void *card=retro_get_memory_data(RETRO_MEMORY_SAVE_RAM);
     NSData *stored=[NSData dataWithContentsOfFile:cardPath];
@@ -167,22 +203,25 @@ int main(int argc,char **argv){
         return 5;
     }
     if(stored)memcpy(card,stored.bytes,cardSize);
+    if (retail_directory && (!card || !cardSize)) return 5;
+    NSMutableData *previous = retail_directory ? [[NSMutableData alloc] initWithBytes:card length:cardSize] : nil;
+    Uint32 cardCheck = 0;
     int savedGeneration=0;
-    retro_set_controller_port_device(0,analog_device);
-    retro_set_controller_port_device(1,mouse_device);
+    retro_set_controller_port_device(0,retail_directory ? RETRO_DEVICE_JOYPAD : analog_device);
+    retro_set_controller_port_device(1,retail_directory ? RETRO_DEVICE_NONE : mouse_device);
     struct retro_system_av_info av;retro_get_system_av_info(&av);
     SDL_AudioSpec spec={.freq=(int)av.timing.sample_rate,.format=AUDIO_S16SYS,.channels=2,.samples=1024};
     audio=SDL_OpenAudioDevice(NULL,0,&spec,NULL,0);audio_preroll=spec.samples*4u*3;
     double due=SDL_GetPerformanceCounter(),freq=SDL_GetPerformanceFrequency();
-    const char *address=getenv("VC_STATE_ADDRESS");
+    const char *address=retail_directory ? NULL : getenv("VC_STATE_ADDRESS");
     size_t offset=address?(strtoul(address,NULL,16)&0x1fffff):0;
     unsigned char *ram=retro_get_memory_data(RETRO_MEMORY_SYSTEM_RAM);
     int running=1,show_position=0; Uint32 last_label=0;
-    SDL_SetRelativeMouseMode(SDL_TRUE);
+    SDL_SetRelativeMouseMode(mouse_look ? SDL_TRUE : SDL_FALSE);
     while(running){@autoreleasepool{
         SDL_Event e;
         while(SDL_PollEvent(&e)){
-            if(e.type==SDL_KEYDOWN && e.key.keysym.sym==SDLK_F7){mouse_look=!mouse_look;SDL_SetRelativeMouseMode(mouse_look?SDL_TRUE:SDL_FALSE);}
+            if(!retail_directory && e.type==SDL_KEYDOWN && e.key.keysym.sym==SDLK_F7){mouse_look=!mouse_look;SDL_SetRelativeMouseMode(mouse_look?SDL_TRUE:SDL_FALSE);}
             if(e.type==SDL_WINDOWEVENT && e.window.event==SDL_WINDOWEVENT_FOCUS_GAINED && mouse_look)SDL_SetRelativeMouseMode(SDL_TRUE);
             if(e.type==SDL_MOUSEMOTION && mouse_look){mouse_dx+=e.motion.xrel;mouse_dy+=e.motion.yrel;}
             if(e.type==SDL_MOUSEWHEEL){wheel_direction=(e.wheel.y>0)-(e.wheel.y<0);wheel_ticks=8;}
@@ -201,6 +240,10 @@ int main(int argc,char **argv){
         }
         int before=ram&&offset?((struct State*)(ram+offset))->frames:0;
         retro_run();
+        if (previous && SDL_GetTicks() - cardCheck >= 1000) {
+            save_retail_card(card,cardSize,previous,cardPath);
+            cardCheck=SDL_GetTicks();
+        }
         if(ram && offset && offset+sizeof(struct State)<=retro_get_memory_size(RETRO_MEMORY_SYSTEM_RAM)){
             struct State *state=(struct State*)(ram+offset);
             if(state->save_generation!=savedGeneration && state->save_generation>0){
@@ -223,11 +266,21 @@ int main(int argc,char **argv){
         }
         // Pace the core to the output device if its clock runs slower than the timer.
         // Dropping a batch here cuts the XA music and every mixed effect together.
+        Uint32 wait_started=SDL_GetTicks();
         while(audio_started && SDL_GetAudioDeviceStatus(audio)==SDL_AUDIO_PLAYING &&
-              SDL_GetQueuedAudioSize(audio)>audio_preroll+8192)SDL_Delay(2);
+              SDL_GetQueuedAudioSize(audio)>audio_preroll+8192){
+            if(SDL_GetTicks()-wait_started>=250){
+                SDL_ClearQueuedAudio(audio);
+                due=SDL_GetPerformanceCounter();
+                break;
+            }
+            SDL_Delay(2);
+        }
         double delay=(due-SDL_GetPerformanceCounter())*1000/freq;
         if(delay>0)SDL_Delay((Uint32)delay);
         else if(delay< -100)due=SDL_GetPerformanceCounter();
     }}
-    retro_unload_game();retro_deinit();SDL_Quit();return 0;
+    int cardOK = !previous || save_retail_card(card,cardSize,previous,cardPath);
+    [previous release];
+    retro_unload_game();retro_deinit();SDL_Quit();return cardOK ? 0 : 5;
 }

@@ -76,7 +76,7 @@ static void draw_box_view(const struct Point *box,const MATRIX *view,int tex){
 }
 struct SkylineBuilding {
     short x,y,z;unsigned short sprite;
-    unsigned char width,depth;unsigned short height;unsigned char angle;
+    unsigned char width,depth;unsigned short height:9,owner_low:7;unsigned char angle,owner_high;
 };
 #include "skyline.h"
 static void draw_ocean_hotel(void){
@@ -84,24 +84,15 @@ static void draw_ocean_hotel(void){
     if(!visible_bounds(hotel->x0,hotel->y0,hotel->x1,hotel->y1,384*UNIT))return;
     int distance=footprint_distance(cam_x>>6,cam_y>>6,hotel->x0>>6,hotel->y0>>6,hotel->x1>>6,hotel->y1>>6);
     if(distance>384*384)return;
-    int near=distance<96*96;
     MATRIX view=building_view(hotel->ox,hotel->oy,hotel->oz);
     configure_view(&view);
     project(hotel->mesh.points,screen,hotel->mesh.points_n);
-    for(int i=0;i<hotel->mesh.faces_n && used<packet_limit;i++){
-        const struct Face *f=hotel->mesh.faces+i;
-        const struct Screen *a=screen+f->ids[0],*b=screen+f->ids[1],*c=screen+f->ids[2];
-        if(a->depth<NEAR_PLANE || b->depth<NEAR_PLANE || c->depth<NEAR_PLANE)continue;
-        if((a->x<0 && b->x<0 && c->x<0) || (a->x>=320 && b->x>=320 && c->x>=320) ||
-           (a->y<0 && b->y<0 && c->y<0) || (a->y>=240 && b->y>=240 && c->y>=240))continue;
-        int area=(b->x-a->x)*(c->y-a->y)-(b->y-a->y)*(c->x-a->x);
-        if(area>=0)continue;
-        // Loaded pages draw over this fallback near the hotel. At skyline
-        // distances share the same far depth buckets as adjacent buildings.
-        int bucket=near?BUCKETS-181:BUCKETS-180+bound((a->depth+b->depth+c->depth)/(3*4*UNIT),0,96);
-        textured_face(packets+used++,bucket,a,b,c,f,rigid_styles[f->tex],street_shade,0,0);
-    }
+    draw_mesh_faces(&hotel->mesh,0,0,0,hotel->mesh.faces_n,0);
 }
+static int north_frontages_visible(int focus_y){
+    return run.stream==NORTH_READY && focus_y>20*UNIT && focus_y<150*UNIT && abs(cam_x)<115*UNIT;
+}
+
 static void draw_skyline(void){
     if(visible_bounds(-153*UNIT,838*UNIT,-11*UNIT,981*UNIT,320*UNIT)){
         MATRIX view=building_view(-100*UNIT,904*UNIT,0);
@@ -114,6 +105,13 @@ static void draw_skyline(void){
         const struct Point *box=ocean_hotels[i];
         if(abs(cam_x-box->x)>200*UNIT || abs(cam_y-box->y)>200*UNIT)continue;
         draw_box_view(box,&world_view,120+i);
+    }
+    unsigned resident=0;
+    if(north_frontages_visible(run.on_foot?run.player_y:run.y)){
+        for(unsigned k=1;k<=3;k++){
+            const typeof(landmarks[0]) *l=landmarks+k;
+            if(visible_bounds(l->x0,l->y0,l->x1,l->y1,128*UNIT))resident|=1u<<k;
+        }
     }
     enum { RANGE=384, FIRST_BUCKET=BUCKETS-180 };
     // Four distant depth buckets share an OT entry. Each batch of quads
@@ -146,7 +144,22 @@ static void draw_skyline(void){
         int u=across>0?-1:1,v=along>0?-1:1;
         // Only the walls facing the camera are visible. A wide building
         // beside the road can still show one wall as its centre passes us.
-        if(abs(across)<=b->width*4096 && abs(along)<=b->depth*4096)continue;
+        // An eight-texel skyline face can span a whole block. Switch to
+        // the streamed frontage before its bounding box reaches the street.
+        unsigned owner=b->owner_low+((unsigned)b->owner_high<<7);
+        // The coarse box can project outside a recessed resident facade.
+        if(((resident&2) && owner==(unsigned)landmarks[1].placement) ||
+           ((resident&4) && owner==(unsigned)landmarks[2].placement) ||
+           ((resident&8) && owner==(unsigned)landmarks[3].placement))continue;
+        if(abs(across)<=(b->width+32)*4096 && abs(along)<=(b->depth+32)*4096){
+            unsigned loaded=0,parts=0;
+            if(owner==0x7fff)continue;
+            for(unsigned slot=0;slot<BUILDING_SLOTS;slot++){
+                const struct BuildingPage *page=building_pages+slot;
+                if(page->valid && page->placement==owner){loaded++;parts=page->parts;}
+            }
+            if(parts && loaded==parts)continue;
+        }
         int ax=cx+u*ux+v*vx,ay=cy+u*uy+v*vy;
         int bx=ax-2*v*vx,by=ay-2*v*vy,ex=ax-2*u*ux,ey=ay-2*u*uy;
         if(abs(ax)>32767 || abs(ay)>32767 || abs(bx)>32767 || abs(by)>32767 ||
@@ -167,21 +180,32 @@ static void draw_skyline(void){
         for(int j=0;j<2;j++){
             if(j?abs(along)<=b->depth*4096:abs(across)<=b->width*4096)continue;
             const struct Screen *a=points+j,*b1=a+1,*d=a+3,*e=d+1;
-            if(a->depth<NEAR_PLANE || b1->depth<NEAR_PLANE || d->depth<NEAR_PLANE || e->depth<NEAR_PLANE ||
-               abs(a->y-d->y)>510 || abs(b1->y-e->y)>510 || abs(a->x-b1->x)>1022)continue;
+            int exceptional=a->depth<NEAR_PLANE || b1->depth<NEAR_PLANE || d->depth<NEAR_PLANE || e->depth<NEAR_PLANE ||
+                abs(a->y-d->y)>510 || abs(b1->y-e->y)>510 || abs(a->x-b1->x)>1022;
             int tx=tile->u+(sprite%4)*16+8*(j^(b->sprite>>15)),ty=tile->v+row*8;
-            if((a->x<0 && b1->x<0 && d->x<0 && e->x<0) ||
+            if(!exceptional && ((a->x<0 && b1->x<0 && d->x<0 && e->x<0) ||
                (a->x>=320 && b1->x>=320 && d->x>=320 && e->x>=320) ||
                (a->y<0 && b1->y<0 && d->y<0 && e->y<0) ||
-               (a->y>=240 && b1->y>=240 && d->y>=240 && e->y>=240))continue;
-            POLY_FT4 *q=(POLY_FT4*)(packets+used++);
-            setPolyFT4(q);setRGB0(q,street_shade,street_shade,street_shade);
-            __builtin_memcpy(&q->x0,a,4);__builtin_memcpy(&q->x1,b1,4);
-            __builtin_memcpy(&q->x2,d,4);__builtin_memcpy(&q->x3,e,4);
+               (a->y>=240 && b1->y>=240 && d->y>=240 && e->y>=240)))continue;
             int reverse=j?u>0:v<0;
             int lo=crop?crop[2*j]:0,hi=crop?crop[2*j+1]:7;
             int left=tx+(reverse?hi:lo),right=tx+(reverse?lo:hi);
             int upper=ty+(crop?crop[4]:0),lower=ty+(crop?crop[5]:7);
+            if(exceptional){
+                if(a->depth<NEAR_PLANE && b1->depth<NEAR_PLANE && d->depth<NEAR_PLANE && e->depth<NEAR_PLANE)continue;
+                struct Face faces[]={{{0,1,3},{left,upper,right,upper,left,lower},SKYLINE_CLIP,128},
+                                     {{1,4,3},{right,upper,right,lower,left,lower},SKYLINE_CLIP,128}};
+                struct Mesh wall={corners+j,faces,5,2};
+                clipped_sky_bucket=bucket;
+                clipped_sky_style=(struct RigidStyle){0xe2000000u,tile->page,clut};
+                project(wall.points,screen,5);
+                draw_mesh_faces(&wall,0,0,0,2,0);
+                continue;
+            }
+            POLY_FT4 *q=(POLY_FT4*)(packets+used++);
+            setPolyFT4(q);setRGB0(q,street_shade,street_shade,street_shade);
+            __builtin_memcpy(&q->x0,a,4);__builtin_memcpy(&q->x1,b1,4);
+            __builtin_memcpy(&q->x2,d,4);__builtin_memcpy(&q->x3,e,4);
             setUV4(q,left,upper,right,upper,left,lower,right,lower);
             q->tpage=tile->page;q->clut=clut;
             addPrim(depth_tag(bucket),q);
@@ -235,7 +259,8 @@ static void draw_bridge_rails(void){
     const struct Face deck[]={{{0,1,2},{98,92,86},253,127},{{1,3,2},{98,92,86},253,127}};
     for(unsigned i=1;i<COUNT(bridge_sections);i++){
         const short *a=bridge_sections[i-1],*b=bridge_sections[i];
-        if(abs(RAIL_Y+a[0]-cam_y)>72*UNIT || eye_height<a[2])continue;
+        if(RAIL_Y+b[0]<cam_y-96*UNIT || RAIL_Y+a[0]>cam_y+96*UNIT)continue;
+        if(eye_height<a[2] && eye_height<a[4] && eye_height<b[2] && eye_height<b[4])continue;
         struct Point strip[]={{a[1],a[0],a[2],0},{a[3],a[0],a[4],0},
                               {b[1],b[0],b[2],0},{b[3],b[0],b[4],0}};
         struct Mesh slab={strip,deck,4,2};
@@ -250,6 +275,16 @@ static void draw_bridge_rails(void){
         struct Mesh mesh={points,faces,4,2};
         project(points,screen,4);draw_mesh_faces(&mesh,0,0,0,2,0);
     }
+}
+#include "shop_bounds.h"
+static int interior_bias(unsigned placement){
+    for(unsigned i=0;i<COUNT(shop_bounds);i++){
+        const typeof(shop_bounds[0]) *b=shop_bounds+i;
+        if(b->placement!=placement)continue;
+        if(footprint_distance(cam_x>>6,cam_y>>6,b->x0,b->y0,b->x1,b->y1))
+            return (abs(cam_s)*(b->x1-b->x0)+abs(cam_c)*(b->y1-b->y0))>>9;
+    }
+    return 0;
 }
 static void draw_buildings(void){
     run.building_pages=run.backdrop=0;
@@ -342,6 +377,7 @@ static void draw_buildings(void){
             int model=pass && p->lod.faces_n;
             int proxy=!model && p->cover_height==32767 && ((box_mask>>i)&1);
             MATRIX m=building_view(r->ox*64,r->oy*64,r->oz*64);
+            shop_depth_bias=interior_bias(p->placement);
             building_above_cover=eye_height>=p->cover_height;
             active_building_slot=i;far_building_texture=0;
             building_floor_z=support_ceiling-r->oz*UNIT;

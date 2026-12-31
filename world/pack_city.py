@@ -9,8 +9,11 @@ import numpy as np_array
 from shapely.geometry import Polygon, box
 from shapely import STRtree, union_all
 from PIL import Image
-from bridge_materials import north_beach_masonry
+from bridge_materials import terrain_masonry
+from bridge_deck import BridgeDeck
 from spatial_faces import group_faces
+from pavement_cover import PavementCover
+from road_edges import EDGE_ROWS, anchor_road_edges
 root=Path(__file__).resolve().parents[1];world=root/"build/world";out=root/"build/disc"
 import sys
 sys.path.insert(0,str(root/"runtime"))
@@ -75,6 +78,8 @@ index=[(0,0)]*(w*h);largest=0;removed_points=0
 road_slots={int(i):int(s) for i,s in (line.split() for line in (world/'road-ids.txt').read_text().splitlines())}
 asphalt_ids=set(map(int,(world/"asphalt-ids.txt").read_text().split()))
 image_paths=json.loads((world/'city-images.json').read_text())
+edge_materials={slot:EDGE_ROWS[name] for i,slot in road_slots.items()
+               if (name:=Path(image_paths[i]).stem) in EDGE_ROWS}
 median_surface={i for i,path in enumerate(image_paths) if Path(path).stem in {"bow_church_grass_gen","bow_church_dirt_to_wall"}}
 club_paving={i for i,path in enumerate(image_paths) if Path(path).parts[-2:] in {("od_clubout","stones256.png"),("od_clubout","brickred2.png")}}
 # Building-owned courtyard faces can be absent from the reduced terrain mesh.
@@ -149,13 +154,14 @@ for face_id in np_array.flatnonzero(ped_faces):
             values=[n for px,py,pz in tri for n in (round((px-cx*64)*8),round((py-cy*64)*8),round(pz*64))]
             pedestrian_support[cx,cy].extend(struct.pack('<9hH',*values,254))
             if vehicle_ramps[face_id]:courtyard_support[cx,cy].extend(struct.pack('<9hH',*values,264))
+entrance_steps={i for i,path in enumerate(image_paths) if Path(path).parts[-2:]==('wash_hosp','concretebigb2_256128.png')}
 median_base={i for i,path in enumerate(image_paths) if Path(path).stem=='dockpave_256'}
-bridge_masonry={i for i,path in enumerate(image_paths) if north_beach_masonry(path)}
+bridge_masonry={i for i,path in enumerate(image_paths) if terrain_masonry(path)}
 dock_walls={i for i,path in enumerate(image_paths) if Path(path).stem.startswith("dockwall")}
 seawall_images={i for i,path in enumerate(image_paths) if Path(path).stem=="sea_wall_temp"}
 shoreline_images={i for i,path in enumerate(image_paths) if Path(path).stem in {"rock1_128","grassstoneedge_256","rocktq128","sea_wall_temp","old_corugwal2_256"} or Path(path).stem.startswith(("dockwall","kbseawall","seabed")) or "bridg" in Path(path).parent.name}
 sea_height=round((struct.unpack_from("<f",db.execute("select data from sources where lower(path)='data/waterpro.dat'").fetchone()[0],4)[0]-.5-oz)*64)
-bridge_images={i for i,path in enumerate(image_paths) if "bridg" in Path(path).parent.name}
+bridge_images={i for i,path in enumerate(image_paths) if "bridg" in Path(path).parent.name or Path(path).parent.name=="bwidge"}
 # A deck may use the same texture as nearby streets. Match the placed road
 # to the bridge structure below it before selecting the drivable surface.
 def supported_deck_faces():
@@ -176,7 +182,50 @@ def supported_deck_faces():
     gap=(normal[j]*delta).sum(axis=1)/normal[j,2]
     return set(road[i[(gap>=0)&(gap<=8)]])
 
+def grass_under_sidewalks():
+    """Find lawn faces that extend under a paved verge at the same grade."""
+    import shapely
+    def placed(name):
+        return np_array.flatnonzero(np_array.isin(images,[i for i,p in enumerate(image_paths) if Path(p).stem==name]))
+    grass=placed("grass_128hv")
+    walks=placed("kbpavementgrass256")
+    lawn=shapely.polygons(mesh[grass,:,:2])
+    pavement=shapely.polygons(mesh[walks,:,:2])
+    i,j=STRtree(pavement).query(lawn,predicate="intersects")
+    area=shapely.area(shapely.intersection(lawn[i],pavement[j]))
+    gap=mesh[walks[j],:,2].mean(axis=1)-mesh[grass[i],:,2].mean(axis=1)
+    return set(grass[i[(area>0.01)&(gap>=-0.05)&(gap<3)]])
+
+verge_backing=grass_under_sidewalks()
 supported_decks=supported_deck_faces()
+def under_span_faces():
+    """Identify original structural faces under the local sloping road or sidewalk."""
+    import shapely
+    np=np_array
+    # Bridges also use ordinary street materials. Query the actual pavement
+    # footprint so piers at a cell edge and abutments at either end are included.
+    water_walls={"dockwall2","old_corugwal2_256","dt_bridge_thing","newall6_16c128","grass_128hv"}
+    candidates={i for i,path in enumerate(image_paths) if Path(path).stem in water_walls}
+    ids=np.flatnonzero(np.isin(images,list(set(road_slots)-candidates)))
+    tops=mesh[ids]
+    normals=np.cross(tops[:,1]-tops[:,0],tops[:,2]-tops[:,0])
+    up=normals[:,2]>2*np.maximum(abs(normals[:,0]),abs(normals[:,1]))
+    tops,normals=tops[up],normals[up]
+    index=STRtree(shapely.polygons(tops[:,:,:2]))
+    ids=np.flatnonzero(np.isin(images,list((bridge_images-set(road_slots))|candidates)))
+    triangles=mesh[ids]
+    # A vertical face projects to a line. A small tolerance also joins
+    # independently quantized edges along the outer rim of the deck.
+    footprints=shapely.convex_hull(shapely.polygons(triangles[:,:,:2]))
+    i,j=index.query(footprints,predicate="dwithin",distance=0.08)
+    # A rail above the pavement must keep normal depth ordering. Compare all
+    # three heights to the same local plane, including at a sloping crest.
+    delta=triangles[i]-tops[j,0,None,:]
+    heights=(delta*normals[j,None,:]).sum(axis=2)/normals[j,2,None]
+    return set(ids[i[(heights.max(axis=1)<=0.04)&(heights.mean(axis=1)<-0.08)]])
+
+under_span=under_span_faces()
+print("Bridge faces beneath pavement:",len(under_span),flush=True)
 submerged_images={i for i,path in enumerate(image_paths) if Path(path).stem.startswith("seabed")}
 road_slot_ids=set(road_slots.values())
 coast_material={slot:Path(image_paths[i]).stem for i,slot in road_slots.items() if Path(image_paths[i]).stem in {'kbseawall_test','grass_128hv','whitesand_256'}}
@@ -227,6 +276,13 @@ def planted_median_bases():
     return selected,STRtree(polygons),levels
 
 planted_bases,base_index,base_levels=planted_median_bases()
+concrete_slots={road_slots[i] for i in alley_concrete if i in road_slots}
+cover_ids=[i for i,p in enumerate(image_paths) if Path(p).stem in {'grass_128hv','kbpavement_testconc','kbpavement_test','bow_sidewalk_alt','kbpavementgrass256'}]
+pier_materials={i for i,p in enumerate(image_paths) if Path(p).parent.name=="nbwbridge"
+                and Path(p).stem in {"bigbrick","newall10_seamless128"}}
+bridge_pavement=[i for i in road_slots if i in bridge_images and ("pave" in Path(image_paths[i]).stem or i in asphalt_ids)]
+pier_decks=BridgeDeck(mesh[np_array.isin(images,bridge_pavement)])
+pavement_cover=PavementCover(mesh[np_array.isin(images,cover_ids)])
 
 def median_contacts(roads,cx,cy):
     from shapely.geometry import Point
@@ -241,12 +297,15 @@ def median_contacts(roads,cx,cy):
             struct.pack_into('<H',records,20*i+18,1)
     return records
 
-def exposed_backing(faces, vertices, backing):
+def exposed_backing(faces, vertices, backing, waterfront):
     # Drop a backing rectangle only when street geometry covers both triangles.
     points=list(struct.iter_unpack("<4h",vertices))
+    # Keep the ground fill below waterfront lawns. Adjacent long grass faces
+    # can leave a raster-width seam where they meet at different distances.
+    cover_materials=(54,252) if waterfront else (54,59,252)
     polygons=[];grades=[]
     for a,b,c,*style in struct.iter_unpack("<3H8B",faces):
-        if style[-2] not in (54,59,252):continue
+        if style[-2] not in cover_materials:continue
         tri=[points[i] for i in (a,b,c)]
         a,b,c=tri
         if (b[0]-a[0])*(c[1]-a[1])<=(b[1]-a[1])*(c[0]-a[0]):continue
@@ -265,6 +324,9 @@ def exposed_backing(faces, vertices, backing):
         if not matching or not union_all(matching).covers(patch):keep.extend(pair)
     return keep
 
+from neon import placed_neon
+neon_cells=placed_neon(db,world,out,np_array.array([ox,oy,oz]))
+assert set(neon_cells)<=set(keys)
 buried_timber=buried_beach_faces()
 print(f"Removed {len(buried_timber)} timber faces beneath placed sand",flush=True)
 with (world/'city-material.raw').open('rb') as material_file, mmap.mmap(material_file.fileno(),0,access=mmap.ACCESS_READ) as materials,(out/"CITY.BIN").open('wb') as bank:
@@ -372,7 +434,14 @@ with (world/'city-material.raw').open('rb') as material_file, mmap.mmap(material
                     if abs(bx*cy-by*cx)>max(abs(by*cz-bz*cy),abs(bz*cx-bx*cz)):
                         values=[n for vx,vy,vz in tri for n in (round(vx/8),round(vy/8),vz)]
                         coast.extend(struct.pack('<9hH',*values,256 if material=='grass_128hv' else 257))
-                if mountable:
+                if tex==58 and originals[face_index-1] in under_span:
+                    faces.extend(struct.pack('<3H8B',a,b,c,*atlas[off+1:off+7],58,(slot-32)|128))
+                    continue
+                if (mountable or image_id in median_surface) and max(pts[k][2] for k in (a,b,c))-min(pts[k][2] for k in (a,b,c))>5:
+                    # A raised curb has a visible side between road and lawn.
+                    faces.extend(struct.pack('<3H8B',a,b,c,*atlas[off+1:off+7],58,slot-32))
+                    continue
+                if mountable or (tex==59 and (originals[face_index-1] in under_span or originals[face_index-1] in verge_backing)):
                     faces.extend(struct.pack('<3H8B',a,b,c,*atlas[off+1:off+7],59,(slot-32)|128))
                     continue
                 elif tex==252 and deck:tex=54
@@ -380,7 +449,13 @@ with (world/'city-material.raw').open('rb') as material_file, mmap.mmap(material
                 faces.extend(struct.pack('<3H8B',a,b,c,*atlas[off+1:off+7],tex,slot-32));continue
             if slot==254:continue
             floorface=topface and all(abs(pts[k][2]-backing(pts[k][0]//64,pts[k][1]//64))<90 for k in (a,b,c))
-            if image_id in bridge_masonry:floorface=False
+            alley_face=image_id in alley_concrete
+            step=image_id in entrance_steps
+            if step and not topface and 5<=max(pts[k][2] for k in (a,b,c))-min(pts[k][2] for k in (a,b,c))<=16:
+                # Short risers need a different light value from horizontal treads.
+                faces.extend(struct.pack('<3H8B',a,b,c,105,99,91,0,0,0,253,123))
+                continue
+            if image_id in bridge_masonry or step or alley_face:floorface=False
             elif covered[originals[face_index-1]] and not floorface:continue
             # The bridge underside is a closed, downward-facing surface.
             # Its long triangles can cross the deck in a centroid-sorted OT.
@@ -394,7 +469,36 @@ with (world/'city-material.raw').open('rb') as material_file, mmap.mmap(material
                 underside=True  # Authored seaward face, hidden from the landward side.
             # Long pier shafts cross the deck elevation. Draw them behind
             # the pavement when the camera looks down from deck height.
-            shaft=image_id in bridge_masonry and max(pts[k][2] for k in (a,b,c))-min(pts[k][2] for k in (a,b,c))>6*64
+            shaft=originals[face_index-1] in under_span
+            if alley_face:
+                # Keep the driveable cap local. The vertical foundation extends
+                # below street grade and must sort behind it when seen from above.
+                shaft=not topface
+            if step:underside=True
+            if shaft:floorface=False
+            if image_id in pier_materials:
+                xyz=np_array.array([pts[k] for k in (a,b,c)],dtype=float)
+                if np_array.ptp(xyz[:,2])>2*64:
+                    world_points=xyz/64+[cell[0]*64,cell[1]*64,0]
+                    split=pier_decks.partition(world_points)
+                    if split:
+                        source_uv=np_array.frombuffer(atlas[off+1:off+7],dtype="u1").reshape(3,2)
+                        for weights,buried in split:
+                            ids=[]
+                            for point in np_array.rint(weights@xyz).astype(int):
+                                key=tuple(point)
+                                if key not in added:
+                                    added[key]=np+len(extra_points)
+                                    extra_points.append(struct.pack('<4h',*key,0))
+                                ids.append(added[key])
+                            if len(set(ids))!=3:continue
+                            if (a,b,c) in wet_walls:wet_walls.add(tuple(ids))
+                            if slot<16:
+                                texcoords=np_array.rint(weights@source_uv).astype(int).ravel()
+                                faces.extend(struct.pack('<3H8B',*ids,*texcoords,251,slot+32*underside+64*buried))
+                            else:
+                                faces.extend(struct.pack('<3H8B',*ids,*uv,253,122 if buried else 123 if underside else 0))
+                        continue
             if slot<16:
                 faces.extend(struct.pack('<3H8B',a,b,c,*atlas[off+1:off+7],251,slot+16*floorface+32*underside+64*shaft))
             else:
@@ -449,7 +553,7 @@ with (world/'city-material.raw').open('rb') as material_file, mmap.mmap(material
                 ids=face[:3]
                 if ids not in wet_walls:
                     trimmed.extend(struct.pack('<3H8B',*face));continue
-                corners=[(k,pts[k],face[3+2*j:5+2*j]) for j,k in enumerate(ids)]
+                corners=[(k,struct.unpack_from('<3h',vertices,k*8),face[3+2*j:5+2*j]) for j,k in enumerate(ids)]
                 polygon=[]
                 for j,(k,b,uv) in enumerate(corners):
                     _,a,old_uv=corners[j-1]
@@ -467,15 +571,34 @@ with (world/'city-material.raw').open('rb') as material_file, mmap.mmap(material
                     trimmed.extend(struct.pack('<3H8B',*(k for k,_ in tri),*coords,*face[9:]))
             faces=trimmed
             vertices=data[6152:end]+b''.join(extra_points)
-        faces.extend(b''.join(exposed_backing(faces,vertices,fill_faces)))
+        faces.extend(b''.join(exposed_backing(faces,vertices,fill_faces,bool(wet_walls))))
+        faces,vertices=pavement_cover.split(faces,vertices,cell,concrete_slots)
+        faces,vertices=anchor_road_edges(faces,vertices,edge_materials)
         faces=group_faces(faces,list(struct.iter_unpack("<4h",vertices)))
+        neon_start=0
+        if cell in neon_cells:
+            neon_start=1+len(faces)//14
+            neon_faces=bytearray()
+            neon_vertices=bytearray()
+            neon_ids={}
+            for triangle,uv,style in neon_cells[cell]:
+                ids=[]
+                for xyz in triangle:
+                    key=tuple(xyz)
+                    if key not in neon_ids:
+                        neon_ids[key]=(len(vertices)+len(neon_vertices))//8
+                        neon_vertices.extend(struct.pack('<4h',*xyz,0))
+                    ids.append(neon_ids[key])
+                neon_faces.extend(struct.pack('<3H8B',*ids,*uv,45,style))
+            vertices+=neon_vertices
+            faces.extend(group_faces(neon_faces,list(struct.iter_unpack("<4h",vertices))))
         remap={}
         for offset in range(0,len(faces),14):
             ids=struct.unpack_from('<3H',faces,offset)
             struct.pack_into('<3H',faces,offset,*(remap.setdefault(k,len(remap)) for k in ids))
         removed_points+=len(vertices)//8-len(remap)
         vertices=b''.join(vertices[8*k:8*k+8] for k in remap)
-        packed=(struct.pack('<4I',len(remap),len(faces)//14,len(ns),cell_id(cell))+struct.pack('<16H',*clut)+bytes(a|(b<<4) for a,b in zip(tex[::2],tex[1::2]))+floors+vertices+faces)
+        packed=(struct.pack('<4I',len(remap),len(faces)//14,len(ns),cell_id(cell)|(neon_start<<16))+struct.pack('<16H',*clut)+bytes(a|(b<<4) for a,b in zip(tex[::2],tex[1::2]))+floors+vertices+faces)
         packed+=bytes(-len(packed)%4)+network+atlas[:2080]
         physical=roads+pedestrian_support[cell]
         road=physical+visual_roads+courtyard_support[cell]+coast
@@ -499,22 +622,8 @@ with (world/'city-material.raw').open('rb') as material_file, mmap.mmap(material
         bank.write(packed)
         bank.write(bytes(sectors*2048-len(packed)))
         index[cell_id(cell)]=(sector,sectors);largest=max(largest,sectors)
-# Low-detail land beyond the foreground cells, sampled from placed COL.
-# A missing sample stays open for water. All foreground surfaces draw above it.
-with (out/'city_land.h').open('w') as f:
-    print('static const short land_height[CITY_H][CITY_W]={',file=f)
-    for y in range(ymin,ymax+1):
-        row=[]
-        for x in range(xmin,xmax+1):
-            path=source.get((x,y));height=-32768
-            if path:
-                data=path.read_bytes();road=list(struct.iter_unpack('<9hH',path.with_suffix('.road').read_bytes()))
-                lows=[lo for lo,hi,mask,pad in struct.iter_unpack('<hhBB',data[8:6152]) if lo!=-32768]
-                if road or len(lows)>80:
-                    height=round(statistics.median([t[2] for t in road] or lows))-32
-            row.append(str(height))
-        print('{'+','.join(row)+'},',file=f)
-    print('};',file=f)
+from land_height import write_land
+write_land(out/'city_land.h', source, (xmin,xmax,ymin,ymax), mesh[np_array.isin(images,list(asphalt_ids))])
 with (out/'city_index.h').open('w') as f:
     for name,v in [('XMIN',xmin),('YMIN',ymin),('W',w),('H',h),('SECTORS',largest),('LINKS',maxlinks)]:
         print(f'#define CITY_{name} ({v})',file=f)

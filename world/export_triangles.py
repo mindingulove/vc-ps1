@@ -112,7 +112,7 @@ with (out/'city-mesh.raw').open('wb') as faces,(out/'city-material.raw').open('w
             indices=c[1][:, ::-1] if np.linalg.det(world[:3,:3])<0 else c[1]
             # Street furniture on median strips must not bake a permanent wall
             # into the road when the corresponding prop is streamed out.
-            roadside=name in {"veg_palmbig14","bussign1"}
+            roadside=name in {"veg_palmbig14","bussign1","telgrphpole02"}
             packed(c[0],indices,world,int(palm or post or roadside),c[2]).tofile(cols)
         if post and c:
             if name not in post_models:

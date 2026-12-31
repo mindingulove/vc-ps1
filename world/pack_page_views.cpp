@@ -124,6 +124,51 @@ static bool bake(uint8_t *page,int n,int f,Vertex *box){
     std::memcpy(page+2088,mip.data(),mip.size());return true;
 }
 
+// Check both face orientation and physical error. A long, narrow panel can
+// collapse even when the page as a whole retains exactly the same bounds.
+using Normal = std::array<double,3>;
+static Normal normal(const Vertex &a,const Vertex &b,const Vertex &c){
+    return {double(b.y-a.y)*(c.z-a.z)-double(b.z-a.z)*(c.y-a.y),
+            double(b.z-a.z)*(c.x-a.x)-double(b.x-a.x)*(c.z-a.z),
+            double(b.x-a.x)*(c.y-a.y)-double(b.y-a.y)*(c.x-a.x)};
+}
+static double dot(const Normal &a,const Normal &b){
+    return a[0]*b[0]+a[1]*b[1]+a[2]*b[2];
+}
+static bool preserves_face(const Face &f,const Vertex *points,const int mapped[3]){
+    Normal a=normal(points[f.v[0]],points[f.v[1]],points[f.v[2]]);
+    Normal b=normal(points[mapped[0]],points[mapped[1]],points[mapped[2]]);
+    double aa=dot(a,a),bb=dot(b,b),ab=dot(a,b);
+    if(aa==0)return bb==0;
+    if(bb==0)return aa<256.*256.; // less than 0.032 square metres
+    return ab>0 && ab*ab>=.85*aa*bb && bb>=.49*aa && bb<=1.69*aa;
+}
+
+// Projecting an interior wall onto a bounding box can move it across an
+// alley. Only use a box if substantial walls lie on its four outer planes.
+static bool faithful_box(const Vertex *p,const Face *faces,int n,const Vertex box[8]){
+    double dx=box[1].x-box[0].x,dy=box[1].y-box[0].y;
+    double ex=box[2].x-box[0].x,ey=box[2].y-box[0].y;
+    double w=std::hypot(dx,dy),h=std::hypot(ex,ey);
+    if(w<1 || h<1)return false;
+    double supported[4]={},inside=0,total=0;
+    for(int i=0;i<n;i++){
+        const auto &f=faces[i];
+        const auto &a=p[f.v[0]],&b=p[f.v[1]],&c=p[f.v[2]];
+        auto norm=normal(a,b,c);
+        double area=std::hypot(norm[0],norm[1]);
+        if(area<=std::abs(norm[2]))continue;
+        total+=area;
+        double x=(int(a.x)+b.x+c.x)/3.-box[0].x,y=(int(a.y)+b.y+c.y)/3.-box[0].y;
+        double u=(x*dx+y*dy)/w,v=(x*ex+y*ey)/h;
+        std::array<double,4> gaps={std::abs(u),std::abs(w-u),std::abs(v),std::abs(h-v)};
+        int side=std::min_element(gaps.begin(),gaps.end())-gaps.begin();
+        if(gaps[side]>std::clamp(.04*(side<2?w:h),32.,128.))inside+=area;
+        else supported[side]+=area;
+    }
+    return total>0 && inside<=.12*total && *std::min_element(supported,supported+4)>.005*total;
+}
+
 // Store visibility bounds and the compact face count for each group in sector padding.
 struct Bounds { int16_t axis[3][2]; uint16_t first,last; };
 static_assert(sizeof(Bounds)==16);
@@ -138,6 +183,19 @@ static bool pack_groups(uint8_t *page,int n,int f,unsigned offset,unsigned bytes
         std::array<int,3> key={(p.x+64)>>7,(p.y+64)>>7,(p.z+32)>>6};
         p.pad=representatives.emplace(key,i).first->second;
     }
+    // Restore original endpoints if a merge would fold or erase a face. Repeat
+    // because undoing one endpoint can change a neighboring triangle.
+    bool changed;
+    do{
+        changed=false;
+        for(int i=0;i<f;i++){
+            auto &face=faces[i];
+            int m[3];
+            for(int k=0;k<3;k++)m[k]=points[face.v[k]].pad;
+            if(preserves_face(face,points,m))continue;
+            for(auto v:face.v)if(points[v].pad!=v){points[v].pad=v;changed=true;}
+        }
+    }while(changed);
     for(int g=0;g<groups;g++){
         Bounds bounds={{{32767,-32768},{32767,-32768},{32767,-32768}},65535,0};
         int first=g*24,keep=first;
@@ -160,6 +218,52 @@ static bool pack_groups(uint8_t *page,int n,int f,unsigned offset,unsigned bytes
         }
         std::memcpy(page+offset+g*sizeof(bounds),&bounds,sizeof(bounds));
         page[offset+groups*sizeof(bounds)+g]=keep-first;
+    }
+    return true;
+}
+
+// Compare the projected mesh from above and from four street directions.
+static bool same_silhouette(const Vertex *points,const Face *faces,int f,const std::vector<int> &map){
+    constexpr int size=32;
+    using Pixel=std::array<double,2>;
+    std::vector<Pixel> xy(map.size());
+    for(int view=0;view<5;view++){
+        Pixel low={1e9,1e9},high={-1e9,-1e9};
+        for(unsigned i=0;i<xy.size();i++){
+            const auto &p=points[i];
+            xy[i]={double(view==1?p.y:view==2?p.x+p.y:view==3?p.x-p.y:p.x),
+                   double(view==4?p.y:p.z)};
+            for(int k=0;k<2;k++){low[k]=std::min(low[k],xy[i][k]);high[k]=std::max(high[k],xy[i][k]);}
+        }
+        if(high[0]==low[0] || high[1]==low[1])continue;
+        for(auto &p:xy)for(int k=0;k<2;k++)p[k]=(p[k]-low[k])*size/(high[k]-low[k]);
+        std::array<unsigned char,size*size> mask{};
+        for(int j=0;j<f;j++)for(int pass=0;pass<2;pass++){
+            const auto &v=faces[j].v;
+            auto a=xy[pass?map[v[0]]:v[0]],b=xy[pass?map[v[1]]:v[1]],c=xy[pass?map[v[2]]:v[2]];
+            double bx=b[0]-a[0],by=b[1]-a[1],cx=c[0]-a[0],cy=c[1]-a[1],det=bx*cy-by*cx;
+            if(std::abs(det)<1e-9)continue;
+            for(int y=int(std::min({a[1],b[1],c[1]}));y<size && y<=std::max({a[1],b[1],c[1]});y++)
+            for(int x=int(std::min({a[0],b[0],c[0]}));x<size && x<=std::max({a[0],b[0],c[0]});x++){
+                double dx=x+.5-a[0],dy=y+.5-a[1],u=(dx*cy-dy*cx)/det,w=(dy*bx-dx*by)/det;
+                if(u>=0 && w>=0 && u+w<=1)mask[y*size+x]|=1<<pass;
+            }
+        }
+        int occupied=0,changed=0,interior=0;
+        for(int y=0;y<size;y++)for(int x=0;x<size;x++){
+            int at=y*size+x,m=mask[at];
+            occupied+=bool(m&1);
+            if(m!=1 && m!=2)continue;
+            changed++;
+            // Ignore one-pixel sampling differences at a roofline. A new
+            // expanse of wall or sky contains pixels away from this edge.
+            bool boundary=false;
+            for(int v=std::max(0,y-1);v<=std::min(size-1,y+1);v++)
+                for(int u=std::max(0,x-1);u<=std::min(size-1,x+1);u++)
+                    boundary|=(mask[v*size+u]&(3-m))!=0;
+            interior+=!boundary;
+        }
+        if(interior>std::max(1,occupied/100) || changed>std::max(3,occupied/10))return false;
     }
     return true;
 }
@@ -243,6 +347,9 @@ static bool pack_model_lod(uint8_t *page,int n,int f){
         }
         if(count<4 || count>96 || count*2>unsigned(f))continue;
         if(((2600+8*n+14*f+3)&~3)+8*ids.size()+14*count>12*2048)continue;
+        std::vector<int> representatives(n);
+        for(int i=0;i<n;i++)representatives[i]=ids[remap[i]];
+        if(!same_silhouette(points,faces,f,representatives))continue;
         packed[0]=ids.size();packed[1]=count;
         std::memcpy(packed.data()+2,ids.data(),ids.size()*2);
         std::memcpy(page+2088,packed.data(),512);
@@ -254,16 +361,30 @@ static bool pack_model_lod(uint8_t *page,int n,int f){
 int main(){
     FILE *src=std::fopen("build/disc/BLDNEAR.BIN","rb"),*dst=std::fopen("build/disc/building-drive.bin","wb");
     if(!src || !dst)return 1;
-    alignas(4) std::array<uint8_t,12*2048> page{};int added=0,models=0;
+    alignas(4) std::array<uint8_t,12*2048> page{};int added=0,models=0,pages=0,discarded=0;
+    unsigned max_geometry=0;
     while(std::fread(page.data(),1,8,src)==8){
         uint16_t header[4];std::memcpy(header,page.data(),8);
         unsigned end=2600+8*header[0]+14*header[1],existing=header[3]&0x8000?64:0;
         unsigned bytes=(end+existing+2047)&~2047u;
         if(bytes>page.size() || std::fread(page.data()+8,1,bytes-8,src)!=bytes-8)return 2;
+        const auto *points=reinterpret_cast<const Vertex*>(page.data()+2600);
+        const auto *faces=reinterpret_cast<const Face*>(points+header[0]);
+        for(unsigned j=0;j<header[1];j++)
+            for(auto index:faces[j].v)if(index>=header[0])return 5;
         Vertex box[8];
         if(!(header[3]&0x2000) && !existing && header[1]>=64 && end+sizeof(box)<=bytes && bake(page.data(),header[0],header[1],box)){
             header[3]|=0x8000;std::memcpy(page.data(),header,8);
             std::memcpy(page.data()+end,box,sizeof(box));added++;
+        }
+        pages++;
+        if(header[3]&0x8000){
+            std::memcpy(box,page.data()+end,sizeof(box));
+            if(!faithful_box(points,faces,header[1],box)){
+                header[3]&=~0x8000;
+                std::memcpy(page.data(),header,8);
+                discarded++;
+            }
         }
         if(pack_groups(page.data(),header[0],header[1],end+((header[3]&0x8000)?64:0),bytes)){
             header[3]|=0x4000;std::memcpy(page.data(),header,8);
@@ -271,9 +392,17 @@ int main(){
         if(!(header[3]&0x2000) && header[1]>=48 && pack_model_lod(page.data(),header[0],header[1])){
             header[3]|=0x0800;std::memcpy(page.data(),header,8);models++;
         }
+        unsigned geometry=(end-2600+3)&~3u;
+        if(header[3]&0x0800)geometry+=8*page[2088]+14*page[2089];
+        max_geometry=std::max(max_geometry,geometry);
         if(std::fwrite(page.data(),1,bytes,dst)!=bytes)return 3;
     }
     if(std::ferror(src) || std::fclose(dst))return 4;
+    FILE *limits=std::fopen("build/disc/building_geometry.h","w");
+    if(!limits)return 6;
+    std::fprintf(limits,"#define BUILDING_GEOMETRY_WORDS %u\n",(max_geometry+3)/4);
+    if(std::fclose(limits))return 6;
+    std::printf("Scanned %d pages; replaced %d unsupported box proxies with mesh LODs\n",pages,discarded);
     std::printf("Packed %d model-shaped LODs\n",models);
     std::printf("Baked %d additional distant building pages\n",added);
 }

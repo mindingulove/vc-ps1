@@ -643,26 +643,10 @@ static __attribute__((noinline)) void seal_deck_edge(POLY_FT3 *p){
     if(abs(p->x0-p->x1)+abs(p->x1-p->x2)<24 || abs(p->y0-p->y1)+abs(p->y1-p->y2)<8)return;
     if(abs(p->x0)>500 || abs(p->x1)>500 || abs(p->x2)>500 ||
        p->y0< -120 || p->y1< -120 || p->y2< -120 || p->y0>380 || p->y1>380 || p->y2>380)return;
-    // Stretch perpendicular to the longest edge. On a thin triangle both
-    // end vertices can lie on the same side of that edge as the centroid
-    // in screen Y, so expanding the bounding box alone can leave a slit.
-    int x[]={p->x0,p->x1,p->x2},y[]={p->y0,p->y1,p->y2};
-    int edge=0,span=0;
-    for(int i=0;i<3;i++){
-        int j=(i+1)%3,length=abs(x[j]-x[i])+abs(y[j]-y[i]);
-        if(length>span){edge=i;span=length;}
-    }
-    int j=(edge+1)%3,k=(edge+2)%3,dx=x[j]-x[edge],dy=y[j]-y[edge];
-    int side=dx*(y[k]-y[edge])-dy*(x[k]-x[edge]);
-    int nx=0,ny=0;
-    if(abs(dx)>=abs(dy))ny=((dx>0)==(side>0))?2:-2;
-    else nx=((dy>0)==(side>0))?-2:2;
-    for(int i=0;i<3;i++){
-        x[i]+=(3*x[i]>sx)-(3*x[i]<sx)+(i==k?nx:-nx);
-        y[i]+=(3*y[i]>sy)-(3*y[i]<sy)+(i==k?ny:-ny);
-    }
-    p->x0=x[0];p->x1=x[1];p->x2=x[2];
-    p->y0=y[0];p->y1=y[1];p->y2=y[2];
+    // Limit overlap to a single pixel, including on narrow sidewalk slivers.
+    p->x0+=(3*p->x0>sx)-(3*p->x0<sx);p->y0+=(3*p->y0>sy)-(3*p->y0<sy);
+    p->x1+=(3*p->x1>sx)-(3*p->x1<sx);p->y1+=(3*p->y1>sy)-(3*p->y1<sy);
+    p->x2+=(3*p->x2>sx)-(3*p->x2<sx);p->y2+=(3*p->y2>sy)-(3*p->y2<sy);
 }
 
 static inline void textured_face(struct Packet *packet,int bucket,const struct Screen *a,const struct Screen *b,
@@ -672,7 +656,7 @@ static inline void textured_face(struct Packet *packet,int bucket,const struct S
     unsigned color=(semi?0x26000000u:0x24000000u)|(rgb&255)*0x010101u;
     __builtin_memcpy(&p->r0,&color,4);
     __builtin_memcpy(&p->x0,a,4);__builtin_memcpy(&p->x1,b,4);__builtin_memcpy(&p->x2,c,4);
-    if(face->tex==54)seal_deck_edge(p);
+    if(face->tex==54 || face->tex==59)seal_deck_edge(p);
     unsigned short uv0,uv1,uv2;
     __builtin_memcpy(&uv0,face->uv,2);__builtin_memcpy(&uv1,face->uv+2,2);__builtin_memcpy(&uv2,face->uv+4,2);
     if(half_uv){uv0=(uv0&0xfefe)>>1;uv1=(uv1&0xfefe)>>1;uv2=(uv2&0xfefe)>>1;}
@@ -681,7 +665,7 @@ static inline void textured_face(struct Packet *packet,int bucket,const struct S
     submit_textured(packet,bucket,style.window);
 }
 // Land under the boardwalk draws after water and before the paved surface.
-static int near_paved_ground;
+static int near_paved_ground,near_bridge_deck;
 static inline int coastal_bucket(int z){
     if(!near_paved_ground)return bound(z+24,1,BUCKETS/2-1);
     // Pavement needs a local depth bias. Sending the lawn to the background
@@ -691,9 +675,29 @@ static inline int coastal_bucket(int z){
 
 #include "construction_lod.h"
 static int building_above_cover;
+static int clipped_sky_bucket,shop_depth_bias;
+static struct RigidStyle clipped_sky_style;
+enum { SHOP_INTERIOR=43, SKYLINE_CLIP=47, OCEAN_TOWER=119 };
+static int hotel_bucket(int depth){
+    return BUCKETS-180+bound(depth/UNIT,0,96);
+}
 static int building_floor_z=-32768;
 static int close_architecture(const struct Face *f,int z){
-    return run.on_foot && building_floor_z!=-32768 && z<12*UNIT && (f->tex==254 || f->tex==253);
+    return building_floor_z!=-32768 && z<12*UNIT && (f->tex==254 || f->tex==253);
+}
+// Estimate the midpoint error of PS1 affine mapping in screen pixels.
+static int hotel_edge_warps(const struct Screen *a,const struct Screen *b){
+    int dx=abs(a->x-b->x),dy=abs(a->y-b->y);
+    int span=dx>dy?dx:dy;
+    return span>10 && span*abs(a->depth-b->depth)>5*(a->depth+b->depth);
+}
+static int hotel_face_near(const struct Face *f,int depth){
+    return f->tex==254 && (f->shade&0xc0) && building_floor_z!=-32768 && depth<32*UNIT;
+}
+static inline int bridge_detail(const struct Face *f,int depth){
+    return near_bridge_deck && depth<32*UNIT &&
+           ((f->tex==251 && (f->shade&32)) || f->tex==54 ||
+            (building_floor_z!=-32768 && f->tex==254));
 }
 static inline int below_car(const struct Point *a,const struct Point *b,const struct Point *c){
     return a->z<=building_floor_z && b->z<=building_floor_z && c->z<=building_floor_z;
@@ -703,17 +707,38 @@ static int covered_material(unsigned tex){
 }
 
 static inline int material_single_sided(const struct Face *f){
-    return f->tex==58 || (f->tex==254 && (f->shade&64)) || (f->tex==251 && (f->shade&32)) ||
+    return f->tex==OCEAN_TOWER || f->tex==58 || (f->tex==254 && (f->shade&64)) || (f->tex==251 && (f->shade&32)) ||
            (f->tex==253 && (f->shade==123 || f->shade==122));
+}
+
+// Neon meshes live in streamed city cells. The detailed starting block
+// supplies its own daytime streets, but needs the same night signs.
+enum { CITY_NEON=45 };
+static int neon_only;
+static inline int skip_city_face(const struct Face *f){
+    if(f->tex!=CITY_NEON)return neon_only;
+    const unsigned char *m=neon_materials[f->shade];
+    return minute_of_day>=m[2]*60 && minute_of_day<m[1]*60;
+}
+
+static int bridge_support_behind_deck;
+
+static int support_surface(const struct Face *f){
+    return (f->tex==58 && (f->shade&128)) || (f->tex==251 && (f->shade&64)) || (f->tex==253 && f->shade==122);
+}
+
+static inline int view_above_support(const struct Face *f,const struct Point *points,unsigned a,unsigned b,unsigned c){
+    if(!support_surface(f))return 0;
+    return eye_height>points[a].z && eye_height>points[b].z && eye_height>points[c].z;
 }
 
 static inline int cabin_lining(const struct Face *f){
     return f->tex==CAR_SOLID_TILE && f->uv[0]==1 && f->uv[1]==1 && (f->shade==23 || f->shade==30);
 }
 
-// Long cabin panels sit behind the door skin. Sorting by their centroid
-// can paint one triangle over the door when the camera looks down the side.
-static inline int lining_bucket(const struct Screen *a,const struct Screen *b,const struct Screen *c){
+// Long road faces and cabin liners can cover objects resting on them when
+// sorted by their centroid. Use their far edge with a small tie-breaking bias.
+static __attribute__((noinline)) int far_edge_bucket(const struct Screen *a,const struct Screen *b,const struct Screen *c){
     int far=a->depth>b->depth?a->depth:b->depth;
     if(c->depth>far)far=c->depth;
     return bound(far/4+3,0,BUCKETS/2-1);
@@ -734,18 +759,21 @@ static __attribute__((noinline)) void emit_triangle(const struct Screen *a,const
     int area=(bx-ax)*(cy-ay)-(by-ay)*(cx-ax);
     if (!area || ((single_sided || material_single_sided(f)) && area>0)) return;
     int bucket=(a->depth+b->depth+c->depth)/12;
-    if(cabin_lining(f))bucket=lining_bucket(a,b,c);
-    if(f->tex==254 && bucket>24 && bucket<1000 && !close_architecture(f,bucket*4)){
+    if(cabin_lining(f))bucket=far_edge_bucket(a,b,c);
+    if(f->tex==254 && (f->shade&0xb0) && bucket>24 && bucket<1000 && !close_architecture(f,bucket*4) && !hotel_face_near(f,bucket*4)){
         bucket=facade_depth(a,b,c,bucket);
         if(f->shade&32)bucket=bound(bucket-12,0,BUCKETS/2-1);
     }
-    if(bucket>=BUCKETS/2 && f->tex!=46 && f->tex!=52 && !(f->tex>=60 && f->tex<64) && !(f->tex==253 && (f->shade==125 || f->shade==124))) return;
+    if(bucket>=BUCKETS/2 && f->tex!=46 && f->tex!=SKYLINE_CLIP && f->tex!=OCEAN_TOWER && f->tex!=52 && !(f->tex>=60 && f->tex<64) && !(f->tex==253 && (f->shade==125 || f->shade==124))) return;
     if((ground && f->tex!=252) || (f->tex==251 && (f->shade&16)) || (f->tex==253 && f->shade==126))bucket+=BUCKETS/2;
     // Paint the supporting terrain before the retail road and pavement overlays.
     // Deck faces share their elevation with actor feet. Bias their local pieces
     // away from the camera by one wheelbase so tyres and shoes stay on top.
-    if(eye_height>3*UNIT && ((f->tex==251 && (f->shade&64)) || (f->tex==253 && f->shade==122)))bucket=bound(bucket+96,1,BUCKETS/2-1);
-    if(f->tex==54)bucket=bound(bucket+40,1,BUCKETS/2-1);
+    if(bridge_support_behind_deck && support_surface(f))bucket=BUCKETS/2+(bucket>>3);
+    // A long street face can run from the camera to the far side of a car.
+    // Sort the supporting pavement by its far edge, including clipped pieces.
+    if(f->tex==252)bucket=far_edge_bucket(a,b,c);
+    if(f->tex==54)bucket=bound(bucket+(near_bridge_deck?2:40),1,BUCKETS/2-1);
     if(f->tex>=120 && f->tex<124)bucket=BUCKETS-181+bound(bucket>>6,0,95);
     if(f->tex==55)bucket=BUCKETS-210+bound(bucket/32,0,24);
     if(f->tex==51 || f->tex==59 || (ground && f->tex==NORTH_GRASS))
@@ -753,6 +781,7 @@ static __attribute__((noinline)) void emit_triangle(const struct Screen *a,const
     if(f->tex==57 || (f->tex==251 && (f->shade&16)) || (f->tex==253 && f->shade==126))
         bucket=BUCKETS-700+bound(((a->depth+b->depth+c->depth)/12)>>3,0,170);
     if((f->tex==250 || f->tex==253) && f->shade==127)bucket=BUCKETS-300;
+    if(f->tex==OCEAN_TOWER)bucket=hotel_bucket(bucket);
     if(f->tex==52 || (f->tex==253 && f->shade==125))bucket=BUCKETS-1;
     if((f->tex==253 && f->shade==124) || (f->tex>=60 && f->tex<64))bucket=BUCKETS-515+bound(bucket/6,0,510);
     if(support_floor_face && (building_floor_z!= -32768 || f->tex==252 || f->tex==59 || f->tex==54)){
@@ -761,7 +790,7 @@ static __attribute__((noinline)) void emit_triangle(const struct Screen *a,const
     if(roster_drawing || traffic_mesh==2){
         // Keep two-sided trim visible, but let an exterior face win ties
         // with its inner lining in the PS1 ordering table.
-        if(area>0)bucket=bound(bucket+8,0,BUCKETS-1);
+        if(area>0)bucket=far_edge_bucket(a,b,c)+8;
         else if(f->shade&128)bucket=bound(bucket-3,0,BUCKETS-1);
     }
     if(traffic_mesh==1 && (f->shade&128))bucket=bound(bucket-14,0,BUCKETS-1);
@@ -769,6 +798,7 @@ static __attribute__((noinline)) void emit_triangle(const struct Screen *a,const
     struct Packet *packet=packets+used++;
     POLY_FT3 *p=&packet->triangle;
     int tex=f->tex;
+    if(tex==SHOP_INTERIOR){tex=254;bucket=bound(bucket+shop_depth_bias,0,BUCKETS/2-1);}
     if(tex>=48 && tex<=50){
         tex=covered_material(tex);
         if(building_above_cover)bucket=BUCKETS-8;
@@ -783,6 +813,18 @@ static __attribute__((noinline)) void emit_triangle(const struct Screen *a,const
     __builtin_memcpy(&p->x0,a,4);__builtin_memcpy(&p->x1,b,4);__builtin_memcpy(&p->x2,c,4);
     setUV3(p,uv[0],uv[1],uv[2],uv[3],uv[4],uv[5]);
     RECT window;
+    if(tex==CITY_NEON){
+        const unsigned char *m=neon_materials[f->shade];
+        const struct RigidStyle *style=neon_styles+m[0];
+        setSemiTrans(p,1);setRGB0(p,m[3],m[4],m[5]);
+        p->tpage=style->tpage;p->clut=style->clut;
+        submit_textured(packet,bound(bucket-8,1,BUCKETS/2-1),style->window);return;
+    }
+    if(tex==SKYLINE_CLIP){
+        p->tpage=clipped_sky_style.tpage;p->clut=clipped_sky_style.clut;
+        setRGB0(p,street_shade,street_shade,street_shade);
+        submit_textured(packet,clipped_sky_bucket,clipped_sky_style.window);return;
+    }
     if(tex==46){
         unsigned sprite=site_sprites[f->shade];
         const struct TextureTile *tile=skyline_tiles+(sprite>>5);
@@ -823,10 +865,10 @@ static __attribute__((noinline)) void emit_triangle(const struct Screen *a,const
         setRGB0(p,light,light,light);
         const struct RigidStyle *style=&facade_styles[active_building_slot][far_building_texture][f->shade&128?16:(f->shade&15)];
         if(far_building_texture)setUV3(p,uv[0]>>1,uv[1]>>1,uv[2]>>1,uv[3]>>1,uv[4]>>1,uv[5]>>1);
-        if(f->shade&16)setSemiTrans(p,1);
+        if((f->shade&80)==16)setSemiTrans(p,1);
         p->clut=style->clut;p->tpage=style->tpage;submit_textured(packet,bucket,style->window);return;
     }else if(tex==54 || tex==252 || tex==58 || tex==59){
-        if(tex==54)seal_deck_edge(p);
+        if(tex==54 || tex==59)seal_deck_edge(p);
         const struct RigidStyle *style=road_styles+(f->shade&127);
         setRGB0(p,street_shade,street_shade,street_shade);
         p->tpage=style->tpage;p->clut=style->clut;
@@ -923,18 +965,21 @@ static void surface_triangle(const struct Screen *a,const struct Screen *b,const
     // Flat paint has no affine texture error. Split large panels for depth
     // sorting and reserve fine subdivision for textured trim.
     int pixels=f->tex==253?20:lower_detail?10:5;
-    int split=close_architecture(f,z) ? abs(p->depth-q->depth)>20 && (abs(p->x-q->x)>8 || abs(p->y-q->y)>8) : roster_drawing ?
+    int split=bridge_detail(f,z) ? abs(p->depth-q->depth)>64 && (abs(p->x-q->x)>16 || abs(p->y-q->y)>14) : close_architecture(f,z) ? abs(p->depth-q->depth)>20 && (abs(p->x-q->x)>8 || abs(p->y-q->y)>8) : roster_drawing ?
         abs(p->depth-q->depth)>18 && (abs(p->x-q->x)>pixels || abs(p->y-q->y)>pixels) :
         abs(p->depth-q->depth)>(f->tex==54?z/6:z/2) && (abs(p->x-q->x)>28 || abs(p->y-q->y)>20);
+    if(!split && hotel_face_near(f,z))split=hotel_edge_warps(p,q);
     if(split){
         int x=(p->vx+q->vx)/2,y=(p->vy+q->vy)/2;
         int sx=clamp_screen(160+170*x/z),sy=clamp_screen(110+170*y/z);
         // Split along the rasterized edge so a neighbouring unsplit polygon
         // meets this one even when GTE projection rounded the endpoints.
-        if(f->tex==54 && abs(p->x)<1023 && abs(q->x)<1023 && abs(p->y)<1023 && abs(q->y)<1023){
+        if((f->tex==54 || f->tex==59 || (building_floor_z!=-32768 && (f->tex==253 || f->tex==254))) && abs(p->x)<1023 && abs(q->x)<1023 && abs(p->y)<1023 && abs(q->y)<1023){
             int sum=p->depth+q->depth;
-            sx=(p->x*p->depth+q->x*q->depth)/sum;
-            sy=(p->y*p->depth+q->y*q->depth)/sum;
+            int wx=p->x*p->depth+q->x*q->depth;
+            int wy=p->y*p->depth+q->y*q->depth;
+            sx=(wx+(wx<0?-sum/2:sum/2))/sum;
+            sy=(wy+(wy<0?-sum/2:sum/2))/sum;
         }
         struct Screen mid={sx,sy,z,x,y};
         int u=(uv[2*i]+uv[2*j]+1)/2,w=(uv[2*i+1]+uv[2*j+1]+1)/2;
@@ -989,11 +1034,11 @@ static inline __attribute__((always_inline)) void draw_rigid_faces(const struct 
         int bucket=z;
         if(ground)bucket=f->tex==NORTH_GRASS?coastal_bucket(z):z+BUCKETS/2;
         if(detailed_car>=2){
-            if(area>0)bucket+=8;
+            if(area>0)bucket=far_edge_bucket(a,b,c)+8;
             else if(f->shade&128)bucket=bound(bucket-3,0,BUCKETS-1);
         }else if(detailed_car && (f->shade&128))bucket=bound(bucket-14,0,BUCKETS-1);
         struct Packet *packet=packets+used++;
-        if(m==&hero && cabin_lining(f))bucket=lining_bucket(a,b,c);
+        if(m==&hero && cabin_lining(f))bucket=far_edge_bucket(a,b,c);
         if(f->tex==253){
             POLY_F3 *p=(POLY_F3*)&packet->triangle;setPolyF3(p);
             if(detailed_car==2 && f->uv[4]==231)setSemiTrans(p,1);
@@ -1132,12 +1177,14 @@ static int supports_vehicle(const struct Point *a,const struct Point *b,const st
 static void draw_mesh_faces(const struct Mesh *mesh,int ground,int chase,int first,int end,int lod){
     for (int i=first;i<end && used<packet_limit;i++) {
         const struct Face *f=mesh->faces+(chase?rear_faces[i]:i);
+        if(skip_city_face(f))continue;
         unsigned ia=f->ids[0],ib=f->ids[1],ic=f->ids[2];
         if(lod){ia=mesh->points[ia].pad;ib=mesh->points[ib].pad;ic=mesh->points[ic].pad;}
         const struct Screen *a=screen+ia,*b=screen+ib,*c=screen+ic;
         if(a->depth>=NEAR_PLANE && b->depth>=NEAR_PLANE && c->depth>=NEAR_PLANE &&
            ((a->x<0 && b->x<0 && c->x<0) || (a->x>=320 && b->x>=320 && c->x>=320) ||
             (a->y<0 && b->y<0 && c->y<0) || (a->y>=240 && b->y>=240 && c->y>=240)))continue;
+        bridge_support_behind_deck=view_above_support(f,mesh->points,ia,ib,ic);
         int ground_face=ground;
         // A long pavement face can span both sides of the player in depth.
         // Keep the support underfoot behind Tommy, including its clipped pieces.
@@ -1145,8 +1192,10 @@ static void draw_mesh_faces(const struct Mesh *mesh,int ground,int chase,int fir
             (f->tex==252 || f->tex==59 || f->tex==54) && supports_vehicle(mesh->points+ia,mesh->points+ib,mesh->points+ic);
         int single_sided=traffic_mesh==1 || mesh==&hero;
         if(a->depth>=NEAR_PLANE && b->depth>=NEAR_PLANE && c->depth>=NEAR_PLANE){
-            if(close_architecture(f,(a->depth+b->depth+c->depth)/3))
-                surface_triangle(a,b,c,f->uv,f,5);
+            if(bridge_detail(f,(a->depth+b->depth+c->depth)/3))
+                surface_triangle(a,b,c,f->uv,f,2);
+            else if(close_architecture(f,(a->depth+b->depth+c->depth)/3) || hotel_face_near(f,(a->depth+b->depth+c->depth)/3))
+                surface_triangle(a,b,c,f->uv,f,2);
             else if(roster_drawing && (!lower_detail || f->tex!=253) && a->depth<800 && b->depth<800 && c->depth<800)
                 surface_triangle(a,b,c,f->uv,f,lower_detail?1:3);
             else if((f->tex==54 || f->tex==252 || f->tex==59 || f->tex==254) && (a->depth<1000 || b->depth<1000 || c->depth<1000))
@@ -1277,7 +1326,7 @@ static void render_mesh(const struct Mesh *mesh,int ground) {
     int full_car=rolling.layout==wheels && !chase;
     // Keep the full traffic mesh under frame pressure. Submit its triangles
     // directly when every projected vertex passes the clipping bounds.
-    int rigid_roster=roster_drawing && rolling.layout && (lower_detail || (!rolling.player && rolling.view.t[2]>800));
+    int rigid_roster=roster_drawing && rolling.layout && ((lower_detail && rolling.view.t[2]>8*UNIT) || (!rolling.player && rolling.view.t[2]>800));
     int quick=(rigid_actor || rigid_roster || chase || full_car || traffic_mesh || north || local || pole) &&
               !(rolling.layout && crash_damage[rolling.owner].missing);
     int bounded=quick && !rigid_roster && rolling.layout && roster_ids[rolling.owner]<0 && car_bounds_safe();
@@ -1347,11 +1396,19 @@ static void draw_far_world(const struct Mesh *mesh,int first,int end,int lod,int
     int light=street_shade;
     for(int i=first;i<end && used<packet_limit;i++){
         const struct Face *f=mesh->faces+i;
+        if(skip_city_face(f))continue;
         unsigned ia=f->ids[0],ib=f->ids[1],ic=f->ids[2];
         if(lod){ia=mesh->points[ia].pad;ib=mesh->points[ib].pad;ic=mesh->points[ic].pad;}
         const struct Screen *a=screen+ia,*b=screen+ib,*c=screen+ic;
         if((a->x<0 && b->x<0 && c->x<0) || (a->x>=320 && b->x>=320 && c->x>=320) ||
            (a->y<0 && b->y<0 && c->y<0) || (a->y>=240 && b->y>=240 && c->y>=240))continue;
+        bridge_support_behind_deck=view_above_support(f,mesh->points,ia,ib,ic);
+        if(!batched && (bridge_detail(f,(a->depth+b->depth+c->depth)/3) ||
+            (hotel_face_near(f,(a->depth+b->depth+c->depth)/3) &&
+             (hotel_edge_warps(a,b) || hotel_edge_warps(b,c) || hotel_edge_warps(c,a))))){
+            support_floor_face=building_floor_z!=-32768 && below_car(mesh->points+ia,mesh->points+ib,mesh->points+ic);
+            surface_triangle(a,b,c,f->uv,f,2);continue;
+        }
         int floor=building_floor_z!= -32768 && below_car(mesh->points+ia,mesh->points+ib,mesh->points+ic);
         int area=(b->x-a->x)*(c->y-a->y)-(b->y-a->y)*(c->x-a->x);
         if(!area || (material_single_sided(f) && area>0))continue;
@@ -1372,9 +1429,10 @@ static void draw_far_world(const struct Mesh *mesh,int first,int end,int lod,int
         int tex=f->tex,shade=f->shade;
         int covered=tex>=48 && tex<=50;
         if(covered)tex=covered_material(tex);
+        if(tex==SHOP_INTERIOR)tex=254;
         int bucket=z;
         if(tex==253){
-            if(shade==122 && eye_height>3*UNIT)bucket=bound(z+96,1,BUCKETS/2-1);
+            if(shade==122 && bridge_support_behind_deck)bucket=BUCKETS/2+(z>>3);
             else if(shade==127)bucket=BUCKETS-300;
             else if(shade==126)bucket=BUCKETS-700+bound(z>>3,0,170);
             if(covered && building_above_cover)bucket=BUCKETS-8;
@@ -1390,11 +1448,13 @@ static void draw_far_world(const struct Mesh *mesh,int first,int end,int lod,int
             style=rigid_styles[tex];
         }else if(tex==252 || tex==54 || tex==58 || tex==59){
             style=road_styles[shade&127];
-            if(tex==54)bucket=bound(z+40,1,BUCKETS/2-1);
+            if(tex==252)bucket=far_edge_bucket(a,b,c);
+            if(tex==54)bucket=bound(bucket+(near_bridge_deck?2:40),1,BUCKETS/2-1);
+            if(tex==58 && bridge_support_behind_deck)bucket=BUCKETS/2+(z>>3);
             if(tex==59)bucket=coastal_bucket(z)+((shade&128)?BUCKETS/2:0);
         }else if(tex==251){
             style=wall_styles[city_tex_slot][shade&15];
-            if((shade&64) && eye_height>3*UNIT)bucket=bound(z+96,1,BUCKETS/2-1);
+            if((shade&64) && bridge_support_behind_deck)bucket=BUCKETS/2+(z>>3);
             else if(shade&16)bucket=BUCKETS-700+bound(z>>3,0,170);
         }else if(tex==250 && shade==127){
             bucket=BUCKETS-300;rgb=127*light>>7;
@@ -1402,18 +1462,19 @@ static void draw_far_world(const struct Mesh *mesh,int first,int end,int lod,int
         }else if(tex==254 || tex==57 || tex==51){
             if(tex==51)bucket=coastal_bucket(z);
             else if(tex==57)bucket=BUCKETS-700+bound(z>>3,0,170);
-            else if(z<1000){
+            else if((shade&0xb0) && z<1000 && !hotel_face_near(f,z*4)){
                 bucket=facade_depth(a,b,c,z);
                 if(shade&32)bucket=bound(bucket-12,0,BUCKETS/2-1);
             }
             half_uv=far_building_texture;
             style=facade_styles[active_building_slot][half_uv][shade&128?16:(shade&15)];
-            if(shade&16){semi=1;rgb=light*3/4;}
+            if(shade&16){semi=!(shade&64);rgb=light*3/4;}
         }else{
             support_floor_face=floor;emit_triangle(a,b,c,f->uv,f,0,0,1);continue;
         }
         if(covered && building_above_cover)bucket=BUCKETS-8;
         if(floor && bucket<vehicle_floor_bucket)bucket=vehicle_floor_bucket;
+        if(f->tex==SHOP_INTERIOR)bucket=bound(bucket+shop_depth_bias,0,BUCKETS/2-1);
         textured_face(packets+used++,bucket,a,b,c,f,style,rgb,semi,half_uv);
     }
 }
@@ -1435,9 +1496,14 @@ static void render_world_mesh(const struct Mesh *m,const MATRIX *view,const stru
     int x=terrain?cam_x-terrain->x*4096:building?cam_x-building->ref.ox*64:0;
     int y=terrain?cam_y-terrain->y*4096:building?cam_y-building->ref.oy*64:0;
     int far_depth=lower_detail?bound(4*(support_depth+24),600,1000):1000;
-    if(building && !building->foliage && lower_detail && !run.on_foot)far_depth=NEAR_PLANE+8;
+    if(building && !building->foliage && lower_detail && !run.on_foot)far_depth=12*UNIT;
     if(terrain && !run.on_foot && far_depth<4*vehicle_floor_bucket)far_depth=4*vehicle_floor_bucket;
-    for(int g=0;g<groups;g++){
+    // Streamed neon follows the daytime mesh. Only the boundary group
+    // can contain both after per-group LOD reordering.
+    int first_group=neon_only?terrain->neon_start/FACES_PER_GROUP:0;
+    if(terrain && !night && terrain->neon_start>=0)
+        groups=(terrain->neon_start+FACES_PER_GROUP-1)/FACES_PER_GROUP;
+    for(int g=first_group;g<groups;g++){
         const struct MeshBounds *b=bounds+g;
         int i=0;
         for(;i<4;i++){
@@ -1475,7 +1541,7 @@ static void render_world_mesh(const struct Mesh *m,const MATRIX *view,const stru
     if(last<first)return;
     if(batched)project_batch(m->points+first,screen+first,last-first+1);
     else project(m->points+first,screen+first,last-first+1);
-    for(int g=0;g<groups;){
+    for(int g=first_group;g<groups;){
         if(!visible[g]){g++;continue;}
         int start=g++;
         while(g<groups && use_lod[start]==use_lod[g] && visible[g-1]==FACES_PER_GROUP && visible[g])g++;
@@ -1592,13 +1658,14 @@ static int draw_city_ground(int px,int py){
     // arena. The ordering table still paints detailed meshes over them.
     draw_skyline();
     const struct CityCell *local=cell_at(px>>12,py>>12);
-    near_paved_ground=0;
+    near_paved_ground=near_bridge_deck=0;
     if(local){
         int row=((py>>9)&7)*8+((px>>9)&7);
         const unsigned short *rows=local->road_rows;
         for(int i=rows[row];i<rows[row+1];i++){
             unsigned material=local->road[rows[129+i]].material;
-            if(material<256 || material>=258){near_paved_ground=1;break;}
+            if(material<256 || material>=258)near_paved_ground=1;
+            if(material==260 || material==261){near_bridge_deck=1;break;}
         }
     }
     diag_step(24,"HORIZON");
@@ -1615,31 +1682,56 @@ static int draw_city_ground(int px,int py){
             int radius=cell->has_deck?96:68;
             if(rx*rx+ry*ry>radius*radius*UNIT*UNIT)continue;
         }
-        if(corridor && x<84*UNIT && x+4096>8*UNIT && y<128*UNIT && y+4096> -38*UNIT)continue;
+        int overlay= corridor && x<84*UNIT && x+4096>8*UNIT && y<128*UNIT && y+4096> -38*UNIT;
+        if(overlay && (!night || cell->neon_start<0))continue;
         int ahead=(dx*cam_s+dy*cam_c)>>12,side=(dx*cam_c-dy*cam_s)>>12;
         if(ahead< -2900 || ahead>8500 || abs(side)>ahead+4800)continue;
         MATRIX m=world_view;
         for(int j=0;j<3;j++)m.t[j]+=(m.m[j][0]*x+m.m[j][1]*y)>>12;
         terrain_floor_x=px-x;terrain_floor_y=py-y;testing_terrain_floor=1;
-        city_tex_slot=i;render_world_mesh(&cell->mesh,&m,cell->bounds,cell->group_capacity,cell,0,0);testing_terrain_floor=0;drawn++;
+        neon_only=overlay;
+        city_tex_slot=i;render_world_mesh(&cell->mesh,&m,cell->bounds,cell->group_capacity,cell,0,0);testing_terrain_floor=0;neon_only=0;drawn+=!overlay;
     }
     return drawn;
 }
 
 static void draw_resident_landmarks(int px,int focus_y){
     resident_landmarks=0;
-    if(detailed(px,focus_y) && (focus_y<52*UNIT || cam_c<2800)){
+    int corridor=detailed(px,focus_y) && (focus_y<52*UNIT || cam_c<2800);
+    // The hotel also faces the alley outside the detailed road corridor.
+    const typeof(landmarks[0]) *hotel=landmarks;
+    if(corridor || footprint_distance(px>>6,focus_y>>6,hotel->x0>>6,hotel->y0>>6,hotel->x1>>6,hotel->y1>>6)<32*32){
         int distant=draw_landmark(0);
-        for(unsigned i=distant?RESIDENT_HOTEL_BATCHES:0;i<COUNT(resident);i++){
+        for(unsigned i=distant?RESIDENT_HOTEL_BATCHES:0;i<(corridor?COUNT(resident):RESIDENT_HOTEL_BATCHES);i++){
             if(visible_bounds(resident[i].x0,resident[i].y0,resident[i].x1,resident[i].y1,128*64))
                 render_resident(i);
         }
     }
-    if(run.stream==NORTH_READY && focus_y>20*UNIT && focus_y<150*UNIT && abs(cam_x)<115*UNIT){
+    // The next road section starts at Y=44 and is already visible from the starting block.
+    if(north_frontages_visible(focus_y) || (run.stream==NORTH_READY && focus_y<=20*UNIT &&
+       focus_y> -38*UNIT && cam_c>2048 && abs(cam_x)<115*UNIT)){
         unsigned distant=0;
-        for(int k=1;k<=3;k++)if(draw_landmark(k))distant|=1u<<(k+1);
+        int road_only=focus_y<=20*UNIT;
+        for(int k=1;!road_only && k<=3;k++){
+            // The Tides has a recessed arcade. Keep its resident geometry
+            // while the individual entrance bays are visible from the street.
+            if(k==3){
+                const typeof(landmarks[0]) *l=landmarks+k;
+                if(building_detail_distance(l->x0>>6,l->y0>>6,l->x1>>6,l->y1>>6)<72*72){
+                    resident_landmarks|=1u<<k;
+                    continue;
+                }
+            }
+            unsigned parts=0,loaded=0;
+            for(unsigned j=0;j<BUILDING_SLOTS;j++){
+                const struct BuildingPage *p=building_pages+j;
+                if(p->valid && p->landmark==(1u<<k)){parts=p->parts;loaded++;}
+            }
+            if((parts && loaded==parts) || draw_landmark(k))distant|=1u<<(k+1);
+        }
         for(unsigned i=0;i<COUNT(north_bounds);i++){
             const short *b=north_bounds[i];
+            if(road_only && b[0]>=2)continue;
             if(!(distant&(1u<<b[0])) && visible_bounds(b[1],b[2],b[3],b[4],128*64))
                 render_mesh(north_meshes+i,b[0]<2 || b[0]>=5);
         }
@@ -1650,14 +1742,19 @@ static void draw_resident_landmarks(int px,int focus_y){
 // Actors, lights and water stay live. Streamed pages invalidate the snapshot.
 static int ground_prepared,ground_cells,ground_reused;
 static void prepare_parked_ground(int px,int py){
-    static int previous_key[20],previous_frame=-2,packet_count,oversized,cached_buildings;
+    static int previous_key[22],previous_frame=-2,packet_count,oversized,cached_buildings;
     static uint32_t ground_order[ORDER_SIZE];
     ground_prepared=ground_reused=0;
     if(run.on_foot || run.speed || packet_limit!=COUNT(packets))return;
+    int reserve=1600;
+    for(int i=0;i<2;i++){
+        const struct TrafficHull *car=traffic_hulls+i;
+        if(car->active && abs(car->x-px)+abs(car->y-py)<12*UNIT)reserve=2600;
+    }
     int key[]={px,py,cam_x,cam_y,eye_height,cam_s,cam_c,pitch_s,pitch_c,
                support_ceiling,vehicle_floor_bucket,street_shade,run.stream,
                run.city_loads,heavy_frames>=6,packet_write_serial,run.heading,
-               building_generation,run.city_evictions,lower_detail};
+               building_generation,run.city_evictions,lower_detail,minute_of_day/60,reserve};
     _Static_assert(sizeof(key)==sizeof(previous_key),"ground cache inputs");
     int same=!memcmp(key,previous_key,sizeof(key));
     if(same && oversized)return;
@@ -1666,6 +1763,9 @@ static void prepare_parked_ground(int px,int py){
         used=packet_count;
         ground_reused=1;
     }else{
+        // Rebuilding terrain can overwrite last frame's car packets, even
+        // when the speculative building pass later rewinds to the same offset.
+        body_cache_frame=-2;
         memcpy(previous_key,key,sizeof(key));
         int limit=packet_limit;
         // Leave foreground space for a full car, traffic and nearby facades.
@@ -1686,7 +1786,7 @@ static void prepare_parked_ground(int px,int py){
         draw_resident_landmarks(px,py);
         draw_bridge_rails();
         draw_buildings();
-        if(used<limit-1600){
+        if(used<limit-reserve){
             cached_buildings=1;
             packet_count=used;
             memcpy(ground_order,order,sizeof(order));
@@ -1879,14 +1979,15 @@ int main(void) {
         if(run.speed<0)road_lead=-road_lead;
         int ground_id=map_open?-1:next_ground_cell(px,py,h,road_lead,run.on_foot?0:3*UNIT);
         int urgent_ground=ground_id>=0;
-        int building_turn=!urgent_ground && roster_requested<0 && requested_action<0 && !map_open && !clip_open &&
+        int cold_region=new_region && !run.speed;
+        int building_turn=(!urgent_ground || cold_region) && roster_requested<0 && requested_action<0 && !map_open && !clip_open &&
                           arrival_requested<0 && !roster_reading && !building_reading;
         if(building_turn){
             // Interleave one visible facade with each terrain cell. The ground
             // beneath the player takes precedence over its neighboring cells.
             int ground_ready=detailed(px,py) || cell_at(px>>12,py>>12);
             int near_turn=ground_ready && last_page_city_load!=run.city_loads;
-            if(near_turn || (new_region && ground_ready))
+            if(near_turn || new_region)
                 request_buildings(px,py,camera_heading,near_turn,rx,ry);
         }
         drive_checkpoint(12);
@@ -1929,7 +2030,7 @@ int main(void) {
             if(!clip_open && run.health){
                 player_input(action>=0 && !(run.weapon && (buttons&PAD_R1))?0:buttons,edge);
                 if(run.on_foot){orbit_camera(edge,run.weapon && (buttons&PAD_R1));update_aim(buttons,edge);}
-                else {combat_cancel();counter_until[0]=counter_until[1]=0;}
+                else {combat_cancel();memset(counter_until,0,sizeof(counter_until));}
             }
             drive_checkpoint(15);
             if(!run.on_foot && engine_hp[run.vehicle_model])drive(buttons);
@@ -2033,6 +2134,7 @@ int main(void) {
             }
             if(run.on_foot){
                 view_s=isin(heading-run.player_heading);view_c=icos(heading-run.player_heading);view(2);
+                last_actor=-1;
                 struct Mesh player={fight_pose(buttons),player_faces,COUNT(pose_vertex),COUNT(player_faces)};
                 render_mesh(&player,0);
                 if(run.weapon && !clip_open && run.health){

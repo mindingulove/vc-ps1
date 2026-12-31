@@ -15,16 +15,19 @@ export VC_RACE_POINT=$(symbol race_point) VC_RACE_INDEX=$(symbol race_index) VC_
 export VC_MOVIE_QUEUE=$(symbol movie_queue)
 export VC_ENGINE=$(symbol engine_hp)
 export VC_MOTOR_VOICES=$(symbol motor_voice.playing)
+export VC_WALKERS=$(symbol walkers)
 export VC_IMPACT=$(symbol impacted_cars) VC_PED_BODY=$(symbol ped_bodies) VC_TRAFFIC_HULL=$(symbol traffic_hulls)
+export VC_TRAFFIC_SPRITES=$(symbol traffic_sprite_mask)
 export VC_AMBIENT_REQUEST=$(symbol ambient_request)
 export VC_CRASH_DAMAGE=$(symbol crash_damage) VC_ROSTER_REQUEST=$(symbol roster_requested) VC_ROSTER_IDS=$(symbol roster_ids) VC_SIREN=$(symbol player_siren)
 replay > "$out/drive.log" 2>&1
 export VC_PULLED_DRIVER=$(symbol pulled_drivers) VC_FOOT_HEIGHT=$(symbol foot_height)
+VC_PED_SPRITES=$(symbol ped_sprite_mask) VC_CURB_TEST=ped-sprites replay > "$out/curb-ped-sprites.log" 2>&1
 export VC_CAR_VIEW=$(symbol car_view) VC_CHASSIS=$(symbol chassis_height) VC_SUSPENSION_READY=$(symbol suspension_ready)
 export VC_SETTLED_X=$(symbol settled_x) VC_SETTLED_Y=$(symbol settled_y)
 export VC_NOPOLICE=$(symbol police_disabled)
 export VC_ARRIVAL_BUFFERED=$(symbol arrival_buffered) VC_COMMAND_ARENA=$(symbol command_arena)
-for approach in drive1086 pool-ramp769 lake-ramp1157 alley-jump736 median-traffic155 median-traffic284 alley382 alley356 alley-599 median-255 lane-294 grass-tyres grass-release grass-release-damaged grass887 bridge684 bridge-return club-approach ramp-drive hotel-wall-release highway-drive highway2363 north-stream-drive north2234 north2302 blue1956 stream2014 lod2559 bank2573 ramp2141 side1492 hotel1650 wall1664 club1184 alley1246 court1270 walk1304 canal994 canal999 sand-drive median-cross median306-ne median306-sw palm42-hit palm42-pass palm42-view packer-jump packer-moving walking-detail pull-driver pull-ped bridge-foot815 bridge-drive817 hospital-stairs station-stairs station-east-stairs station-wall-jump bumper-entry convertible-driver bridge-rail river573 river629 run-jump foliage-view arrival-fallback traffic-close starlite-curb starlite-approach bridge920 facade294 facade430 median242 median100 dock929 dock1040 wall1823 handbrake-wheels j-turn-left j-turn-right reverse-lock radar-compass gunshot-flee gunshot-death chase-orbit oncoming-contact wash435 street983 bridge636 low-turn moderate-turn tall-turn mule-turn-left pony-turn moonbeam-turn rumpo-turn burrito-turn grass-turn371 mall-sign374 mall-sidewalk374 washington-turn mule-speed infernus-speed police-audio ambulance-audio wheel-loss wheel-scrape roster-dent aim-target weapon-aim street-583 sidewalk-311 dense-cell cell-return xa-drive-fx radio-road-boundary corner702 corner702-views radio-arrival xa-radio traffic-controls analog-skid power-corner-fwd power-corner-rwd power-corner-infernus power-corner-awd wheel-view ocean-sidewalk sidewalk-431 sidewalk-342 sidewalk-308 right left slow camera hotel north-palm south-palm palm-camera south-camera map stream north-wall player animation library night-drive city-drive city-curb beach storefront macalpin taxi title-idle mission-card movie-inspection campaign-brawl campaign-lawyer campaign-cortez street-races safehouse street-contact ped-light ped-heavy ped-hood combat bridge bridge-crossing ped-clearance reverse-lamps damage-effects road726 traffic-signal dakota districts site832 street33 median305 median308 sand119 shore319 tower697 airportbridge star831 star807 star800 star794 lot299 lot335 ocean442 store426 girdbridge golfwood roosevelt dockspan golfnorth golfped golfisle northspan beachlink washapproach street-downtown street-airport street-vicepoint street-havana street-starfish street-viceport street-washington; do
+for approach in patrol-pass patrol-ocean153 ambulance-ocean153 street-casualties ocean-grass94 ocean-lines15 ocean-lines83 ocean-lines83-reverse tides-approach42 pillar724 brown332 brown328 hospital-east hospital-west green166 green166-side quay988 jetty916 bridge775 pier938 skyline907 road-edge351 road-edge355 road-edge355-side verge475 truck-queue sidewalk344 alley-sidewall drive1086 pool-ramp769 lake-ramp1157 alley-jump736 median-traffic155 median-traffic284 alley382 alley356 alley-599 median-255 lane-294 grass-tyres grass-release grass-release-damaged grass887 bridge684 bridge-return club-approach ramp-drive hotel-wall-release highway-drive highway2363 north-stream-drive north2234 north2302 blue1956 stream2014 lod2559 bank2573 ramp2141 side1492 hotel1650 wall1664 club1184 alley1246 court1270 walk1304 canal994 canal999 sand-drive median-cross median306-ne median306-sw palm42-hit palm42-pass palm42-view packer-jump packer-moving walking-detail pull-driver pull-ped bridge-foot815 bridge-drive817 hospital-stairs station-stairs station-east-stairs station-wall-jump bumper-entry convertible-driver bridge-rail river573 river629 run-jump foliage-view arrival-fallback traffic-close starlite-curb starlite-approach bridge920 facade294 facade430 median242 median100 dock929 dock1040 wall1823 handbrake-wheels j-turn-left j-turn-right reverse-lock radar-compass gunshot-flee gunshot-death chase-orbit oncoming-contact wash435 street983 bridge636 low-turn moderate-turn tall-turn mule-turn-left pony-turn moonbeam-turn rumpo-turn burrito-turn grass-turn371 mall-sign374 mall-sidewalk374 washington-turn mule-speed infernus-speed patrol-view patrol-response patrol-contact ambulance-view ambulance-approach police-audio ambulance-audio wheel-loss wheel-scrape roster-dent aim-target weapon-aim street-583 sidewalk-311 dense-cell cell-return xa-drive-fx radio-road-boundary corner702 corner702-views radio-arrival xa-radio traffic-controls analog-skid power-corner-fwd power-corner-rwd power-corner-infernus power-corner-awd wheel-view ocean-sidewalk sidewalk-431 sidewalk-342 sidewalk-308 right left slow camera hotel north-palm south-palm palm-camera south-camera map stream north-wall player animation library night-drive city-drive city-curb beach storefront macalpin taxi title-idle mission-card movie-inspection campaign-brawl campaign-lawyer campaign-cortez street-races safehouse street-contact ped-light ped-heavy ped-hood combat bridge bridge-crossing ped-clearance reverse-lamps damage-effects road726 traffic-signal dakota districts site832 street33 median305 median308 sand119 shore319 tower697 airportbridge neon-ocean-day neon-ocean-night star-mid-west star-mid-east docks-mid roosevelt-mid star831 star807 star800 star794 lot299 lot335 ocean442 store426 girdbridge golfwood roosevelt dockspan golfnorth golfped golfisle northspan beachlink washapproach street-downtown street-airport street-vicepoint street-havana street-starfish street-viceport street-washington; do
     VC_CURB_TEST="$approach" replay > "$out/curb-$approach.log" 2>&1
     tail -1 "$out/curb-$approach.log"
 done
@@ -37,6 +40,109 @@ python3 - "$out" <<'PYTHON'
 from pathlib import Path
 import sys,wave
 out=Path(sys.argv[1])
+# The same open street must remain visible on both sides of the LOD transition.
+def pixels(scene):
+    return (out/(scene+'.ppm')).read_bytes().split(b'\n',3)[3]
+
+# The next shoreline placement starts inside the resident corridor.
+lawn=pixels('ocean-grass94')
+def lawn_patch(x0,x1,y0,y1):
+    return (lawn[k:k+3] for y in range(y0,y1) for x in range(x0,x1)
+            for k in [3*(320*y+x)])
+assert len(set(lawn_patch(55,184,74,100)))>=18, 'Ocean Drive lawn fell back to the flat overview'
+assert not any(b>r+70 for r,g,b in lawn_patch(55,186,62,75)), 'Sky exposed through Ocean Drive lawn'
+
+# Both parking stripes project as straight lines. The thin yellow center
+# marking must survive texture conversion between the HUD and the car.
+rgb=pixels('ocean-lines83')
+def road_pixel(x,y):
+    k=3*(320*y+x)
+    return rgb[k:k+3]
+for x0,slope in ((94,-0.73),(244,1.12)):
+    aligned=0
+    for y in range(95,151):
+        x=round(x0+(y-100)*slope)
+        aligned+=any(min(road_pixel(xx,y))>178 for xx in range(x-2,x+3))
+    assert aligned>=50, f'Ocean Drive parking stripe deviates on {56-aligned} scanlines'
+center=sum(any(r-b>40 and g-b>27 and r>135 for x in range(158,177)
+               for r,g,b in [road_pixel(x,y)]) for y in range(78,112))
+assert center>=24, f'Ocean Drive centerline visible on only {center} scanlines'
+rgb=pixels('ocean-lines15')
+# Follow the left edge through the near field. Check the painted center above
+# the car, including the seam into the next streamed section near the horizon.
+for y in range(110,161):
+    x=round(98-(y-100)*.90)
+    assert any(min(road_pixel(xx,y))>177 for xx in range(x-3,x+4)), f'Starting block stripe bends at row {y}'
+center=sum(any(r-b>45 and g-b>28 for x in range(140,170) for r,g,b in [road_pixel(x,y)])
+           for y in range(60,105))
+assert center>=38, f'Starting block centerline visible on only {center} scanlines'
+rgb=pixels('tides-approach42')
+dark=sum(max(rgb[k:k+3])<55 for y in range(82,95) for x in range(135,156)
+         for k in [3*(320*y+x)])
+assert dark<33, f'Tides entrance trim projects across the facade ({dark} dark pixels)'
+
+# The masonry shaft occupies this rectangle. The adjacent retaining wall
+# used to paint a bright diagonal wedge across the lower right of the pier.
+rgb=pixels('pillar724')
+leaks=sum(min(r,g,b)>175 or g>r+8 for y in range(85,98) for x in range(183,194)
+          for r,g,b in [rgb[3*(320*y+x):3*(320*y+x)+3]])
+assert leaks<10, f'pillar724: {leaks} wall or grass pixels inside the shaft'
+
+for scene in ('brown332','brown328'):
+    rgb=pixels(scene)
+    sky=sum(b>r+60 and g>r+35 for y in range(27,69) for x in range(155,179)
+            for r,g,b in [rgb[3*(320*y+x):3*(320*y+x)+3]])
+    assert sky>700, f'{scene}: false frontage across intersection ({sky} sky pixels)'
+
+for scene in ('green166','green166-side'):
+    rgb=pixels(scene)
+    facade=sum(g>r+12 and g>b for y in range(67,88) for x in range(32,230)
+               for r,g,b in [rgb[3*(320*y+x):3*(320*y+x)+3]])
+    assert facade>3000, f'{scene}: missing green facade ({facade} pixels)'
+
+for scene in ('hospital-east','hospital-west'):
+    rgb=pixels(scene)
+    column=[rgb[3*(y*320+144)] for y in range(74,103)]
+    edges=sum(a>150 and b<110 for a,b in zip(column,column[1:]))
+    assert edges>=3, f'{scene}: only {edges} distinct step edges'
+
+# At the steep quay angle, a duplicate retaining wall used to cover this grass.
+quay=(out/'quay988.ppm').read_bytes().split(b'\n',3)[3]
+green=sum(g>b+24 and r<120 for y in range(73,82) for x in range(292,318)
+          for r,g,b in [quay[3*(320*y+x):3*(320*y+x)+3]])
+assert green>=210, f'Seawall covers the grass at the quay: {green}/234 grass pixels'
+# A long pier wall previously cut a dark band across this near lane.
+bridge=(out/'bridge775.ppm').read_bytes().split(b'\n',3)[3]
+dark=sum(max(bridge[3*(320*y+x):3*(320*y+x)+3])<90 for y in range(168,186) for x in range(85,118))
+assert dark<40, f'Pier wall crosses the bridge deck: {dark} dark pixels'
+# The parking stripe follows a straight projected edge between these unobstructed rows.
+edge=(out/'road-edge355.ppm').read_bytes().split(b'\n',3)[3]
+for y in range(107,172):
+    predicted=66+(y-107)*0.62
+    band=range(round(predicted)-3,round(predicted)+4)
+    assert any(sum(edge[3*(320*y+x):3*(320*y+x)+3])>=475 for x in band), f'Parking stripe bends at row {y}'
+# The near sidewalk between the lamp and the right edge must remain paved.
+verge=(out/'verge475.ppm').read_bytes().split(b'\n',3)[3]
+green=sum(g>b+32 and r<100 for y in range(136,142) for x in range(260,311)
+          for r,g,b in [verge[3*(320*y+x):3*(320*y+x)+3]])
+assert green<8, f'Lawn covers {green} sidewalk pixels'
+# A long street triangle used to paint over the traffic car's sill and tyres.
+traffic=(out/'traffic-road.ppm').read_bytes().split(b'\n',3)[3]
+body=sum(max(traffic[k:k+3])<60 for y in range(102,106) for x in range(122,175) for k in [3*(320*y+x)])
+assert body>=48, f'Street clips foreground traffic: only {body} dark lower-body pixels'
+# Sample the plaster above the alley wall cap. The coarse page reduces this
+# patch to a single dithered color even with the camera beside the hotel.
+wall=(out/'alley-sidewall.ppm').read_bytes().split(b'\n',3)[3]
+shades={wall[k:k+3] for y in range(62,73) for x in range(80,244) for k in [3*(320*y+x)]}
+assert len(shades)>=10, f'Alley side wall lost its surface detail: {len(shades)} colors'
+# Same Ocean Drive facade at noon and midnight. Check the neon arch
+# between HUD elements to keep street lamps and headlights out of the sample.
+arch=[]
+for time in ('day','night'):
+    image=(out/f'neon-ocean-{time}.ppm').read_bytes().split(b'\n',3)[3]
+    arch.append(sum(min(image[i:i+3])>190 for y in range(17,54) for x in range(140,202)
+                    for i in [3*(320*y+x)]))
+assert arch[1]-arch[0]>150, f'Ocean Drive neon arch failed to light: {arch}'
 # At the grass collision point the bark must remain visible directly above the bonnet.
 palm=(out/'palm42-view.ppm').read_bytes().split(b'\n',3)[3]
 patch=[palm[i:i+3] for y in range(77,111) for x in range(151,160) for i in [3*(320*y+x)]]

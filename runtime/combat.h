@@ -22,7 +22,7 @@ static void confiscate_guns(void){
     for(int w=1;w<=2;w++)total_ammo[w]=clip_ammo[w]=reload_until[w]=0;
 }
 #include "ped_punch.h"
-static int counter_until[2],punch_start[2],punch_hit[2];
+static int counter_until[STREET_PEDS],punch_start[STREET_PEDS],punch_hit[STREET_PEDS];
 static int aim_lock=-1,aiming;
 static unsigned fight_random=1;
 static POLY_FT4 hud_glyphs[80];
@@ -86,7 +86,7 @@ static void update_aim(int buttons,int edge){
     int old=aim_lock,score=0x7fffffff;
     aim_lock=-1;
     int range=attacks[run.weapon+1].reach;
-    for(int i=0;i<2;i++){
+    for(int i=0;i<STREET_PEDS;i++){
         struct PedBody *p=ped_bodies+i;
         int dx=p->x-run.player_x,dy=p->y-run.player_y;
         if(!p->active || p->damage>=100 || abs(dx)>range || abs(dy)>range)continue;
@@ -118,7 +118,7 @@ static int aimed_target(int move,int spread){
     }
     int start=((run.player_x-ox)*s+(run.player_y-oy)*c)>>12;
     int best=start+attacks[move].reach,target=-1;
-    for(int i=0;i<2;i++){
+    for(int i=0;i<STREET_PEDS;i++){
         struct PedBody *p=ped_bodies+i;
         if(!p->active || p->damage>=100)continue;
         int dx=p->x-ox,dy=p->y-oy;
@@ -162,7 +162,7 @@ static void draw_aim(void){
 static int fight_target(int move,int heading){
     int best=attacks[move].reach+1,target=-1;
     int s=isin(heading),c=icos(heading);
-    for(int i=0;i<2;i++){
+    for(int i=0;i<STREET_PEDS;i++){
         struct PedBody *p=ped_bodies+i;
         if(!p->active || p->damage>=100 || abs(foot_height-p->z)>64)continue;
         int dx=p->x-run.player_x,dy=p->y-run.player_y;

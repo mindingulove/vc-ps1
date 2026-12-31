@@ -3,6 +3,7 @@
 # ///
 """Pack the most used retail road and sidewalk materials as repeating 64px textures."""
 from pathlib import Path
+from bridge_materials import terrain_masonry
 import hashlib,json,struct
 import numpy as np
 from PIL import Image
@@ -39,11 +40,19 @@ with (world/'bridge-material-ids.txt').open('w') as bridge:
     for i,name in enumerate(paths):
         path = Path(name)
         # Airport approach curbs use a narrow tarmac riser between the road and apron.
-        if "bridg" in path.parent.name or path.stem.startswith("bridgeconc") or path.stem=="ap_tarmac":
+        if "bridg" in path.parent.name or path.stem.startswith("bridgeconc") or path.stem=="ap_tarmac" or terrain_masonry(path):
             print(i, file=bridge)
+# Keep entrance steps and alley floors intact when terrain cells shed detail.
+with (world/'pavement-detail-ids.txt').open('w') as detail:
+    for i,name in enumerate(paths):
+        p=Path(name)
+        if (p.parent.name=='wash_hosp' and p.stem=='concretebigb2_256128') or p.stem.startswith('ws_alley_conc'):
+            print(i,file=detail)
 with (world/'coastal-ids.txt').open('w') as coast:
     for i,name in enumerate(paths):
-        if Path(name).stem in {'kbpath_test','kbseawall_test','whitesand_256','grass_128hv'}:print(i,file=coast)
+        path=Path(name)
+        quay=path.parent.name in {'lh_roads','sjmh1haitiroad','sjmroadhaitin'} and path.stem in {'newgrnd1brn_128','grass_concpath_128hv'}
+        if quay or path.stem in {'kbpath_test','kbseawall_test','whitesand_256','grass_128hv'}:print(i,file=coast)
 with (disc/'ROADTEX.BIN').open('wb') as out,(world/'road-ids.txt').open('w') as index:
     for slot,ids in enumerate(ids_by_slot):
         for i in ids:print(i,slot,file=index)
@@ -70,7 +79,8 @@ with (disc/'ROADTEX.BIN').open('wb') as out,(world/'road-ids.txt').open('w') as 
             asphalt=np.moveaxis(src.copy(),cross,0)
             asphalt[lo:hi+1]=(asphalt[(lo-1)%len(profile)]+asphalt[(hi+1)%len(profile)])//2
             img=Image.fromarray(np.moveaxis(asphalt,0,cross).astype('u1')).resize((64,64),Image.Resampling.LANCZOS)
-        rgb=img.convert('RGB').quantize(14 if marked else 15)
+        parking = Path(paths[ids[0]]).stem == 'road2w_pkg_256 copy'
+        rgb=img.convert('RGB').quantize(15-int(marked)-int(parking))
         colors=(rgb.getpalette()+[0]*45)[:45]
         pixels=np.asarray(rgb).copy()+1
         if marked:
@@ -81,6 +91,14 @@ with (disc/'ROADTEX.BIN').open('wb') as out,(world/'road-ids.txt').open('w') as 
             band=np.moveaxis(pixels,cross,0)
             for row in range(start,start+width):
                 band[row%64,along_coverage]=15
+        if parking:
+            # Preserve the narrow white stripe from the TXD at its projected
+            # row. Averaging it with the adjoining asphalt washes it out.
+            white=(src[:,:,:3].min(axis=2)>210)&(src[:,:,3]>128)
+            row=int(white.sum(axis=1).argmax())
+            if white[row].any():
+                colors[39:42]=np.median(src[row,white[row],:3],axis=0).astype(int).tolist()
+                pixels[row*64//len(src),:]=14
         clut=[0]+[((r>>3)|(g>>3)<<5|(b>>3)<<10) or 0x8000 for r,g,b in zip(colors[::3],colors[1::3],colors[2::3])]
         b=np.where(np.asarray(img)[:,:,3].ravel()<96,0,pixels.ravel())
         out.write(struct.pack('<16H',*clut)+(b[::2]|b[1::2]<<4).astype('u1').tobytes())

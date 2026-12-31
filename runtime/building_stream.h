@@ -1,14 +1,15 @@
-struct RegionEntry {unsigned sector;unsigned short count;};
+struct RegionEntry {unsigned sector:24, count:8;};
 #include "building_index.h"
+#include "building_geometry.h"
 #include "building_start_index.h"
 struct PageRef {unsigned sector;short ox,oy,oz,x0,y0,x1,y1;unsigned short count;};
 #include "ground-view.h"
 struct BuildingPage {
-    uint32_t geometry[12*512-2600/4];
+    uint32_t geometry[BUILDING_GEOMETRY_WORDS];
     struct Point proxy[8];
     struct Mesh lod;
     int foliage,leaves_only,has_proxy,full_view,shoreline;
-    short proxy_bounds[4],bottom,top,cover_height;unsigned landmark;
+    short proxy_bounds[4],bottom,top,cover_height;unsigned short parts,landmark,placement;
     struct PageRef ref;
     unsigned char far_faces[(1000+FACES_PER_GROUP-1)/FACES_PER_GROUP];
     struct Mesh mesh;
@@ -48,41 +49,19 @@ static int start_building_read(const CdlFILE *file,unsigned sector,int sectors,u
     CdlLOC pos;CdIntToPos(CdPosToInt((CdlLOC*)&file->pos)+sector,&pos);
     return select_data_location(file->name,&pos) && diag_read(sectors,dst,CdlModeSpeed,1);
 }
-// Build a lower-detail index into the same geometry. The point padding
-// stores the representative vertex; high-detail vertices remain intact.
-// screen is CPU projection scratch, idle while CD records are published.
+// Pages without room for verified group bounds retain their original corners.
 static void prepare_building_lod(struct BuildingPage *page){
     struct Point *points=(struct Point*)page->mesh.points;
-    struct Face *faces=(struct Face*)page->mesh.faces;
-    for(int j=0;j<1024;j++)screen[j].vy=-1;
-    for(int j=0;j<page->mesh.points_n;j++){
-        struct Point *p=points+j;
-        int x=(p->x+64)>>7,y=(p->y+64)>>7,z=(p->z+32)>>6;
-        unsigned bin=((unsigned)x*31u+(unsigned)y*157u+(unsigned)z*337u)&1023;
-        int k=screen[bin].vy;
-        while(k>=0){
-            if(((points[k].x+64)>>7)==x && ((points[k].y+64)>>7)==y && ((points[k].z+32)>>6)==z)break;
-            k=screen[k].vx;
-        }
-        if(k<0){k=j;screen[j].vx=screen[bin].vy;screen[bin].vy=j;}
-        p->pad=k;
-    }
+    for(int j=0;j<page->mesh.points_n;j++)points[j].pad=j;
     for(int first=0;first<page->mesh.faces_n;first+=FACES_PER_GROUP){
-        int end=first+FACES_PER_GROUP,keep=first;
-        if(end>page->mesh.faces_n)end=page->mesh.faces_n;
-        for(int i=first;i<end;i++){
-            struct Face f=faces[i];
-            int a=points[f.ids[0]].pad,b=points[f.ids[1]].pad,c=points[f.ids[2]].pad;
-            if(a==b || b==c || a==c)continue;
-            faces[i]=faces[keep];faces[keep++]=f;
-        }
-        page->far_faces[first/FACES_PER_GROUP]=keep-first;
+        int left=page->mesh.faces_n-first;
+        page->far_faces[first/FACES_PER_GROUP]=left<FACES_PER_GROUP?left:FACES_PER_GROUP;
     }
 }
 static int publish_building_page(int slot){
     struct BuildingPage *p=building_pages+slot;
     const unsigned short *head=(const unsigned short*)page_input;
-    unsigned n=head[0],f=head[1];if(n>1024 || f>1000 || 2600+8*n+14*f>p->ref.count*2048u)return 0;
+    unsigned n=head[0],f=head[1];if(n>1024 || f>1000 || 8*n+14*f>sizeof(p->geometry) || 2600+8*n+14*f>p->ref.count*2048u)return 0;
     if(head[3]&0x0800){
         const unsigned char *src=(const unsigned char*)(page_input+522);
         unsigned np=src[0],nf=src[1];
@@ -107,6 +86,8 @@ static int publish_building_page(int slot){
             if(!k || v->y>p->proxy_bounds[3])p->proxy_bounds[3]=v->y;
         }
     }
+    p->placement=head[2];
+    p->parts=head[3]&0x03ff;
     p->landmark=0;
     for(unsigned k=0;k<COUNT(landmarks);k++)if(head[2]==landmarks[k].placement)p->landmark=1u<<k;
     unsigned char *d=(unsigned char*)p->geometry;
@@ -123,7 +104,8 @@ static int publish_building_page(int slot){
     p->bottom=p->ref.oz+(min_z>>6);p->top=p->ref.oz+((max_z+63)>>6);
     p->cover_height=32767;
     if(head[3]&0x0400){
-        p->cover_height=(p->ref.oz+(points[0].pad>>10))*UNIT;
+        p->cover_height=(p->ref.oz+(points[0].pad>>10)+64*(points[1].pad>>10))*UNIT;
+        points[1].pad&=1023;
         points[0].pad&=1023;
     }
     p->shoreline=min_z<water-2*UNIT && max_z>water && max_z<water+8*UNIT;
@@ -233,7 +215,8 @@ static int page_distance(const struct PageRef *r,int x,int y,int s,int c){
     int mx=(r->x0+r->x1)/2-x,my=(r->y0+r->y1)/2-y;
     int ahead=(mx*s+my*c)>>12,side=(mx*c-my*s)>>12;
     int span=(r->x1-r->x0)+(r->y1-r->y0);
-    if(abs(side)>ahead+span+12 || ahead< -span-8)dist+=16384;
+    // Keep pages touching the immediate street resident across a camera turn.
+    if(dx*dx+dy*dy>24*24 && (abs(side)>ahead+span+12 || ahead< -span-8))dist+=16384;
     return dist;
 }
 static void request_buildings(int px,int py,int heading,int allow_near,int rx,int ry){

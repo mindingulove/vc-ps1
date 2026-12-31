@@ -22,7 +22,7 @@ struct RoadTri {int16_t v[3][3];uint16_t material;};
 struct Cell {vector<Placed> tris;vector<RoadTri> roads;map<uint16_t,uint16_t> wall_masks;array<Ground,1024> grid;};
 using Key=pair<int,int>;
 map<Key,Cell> cells;
-set<unsigned> road_images,coastal_images,bridge_images;
+set<unsigned> road_images,coastal_images,bridge_images,pavement_details;
 static P mix(P a,P b,float t){return {a.x+(b.x-a.x)*t,a.y+(b.y-a.y)*t,a.z+(b.z-a.z)*t};}
 float axis(P p,int i){return i?p.y:p.x;}
 vector<P> clip(vector<P> pts,int dim,float line,int sign){
@@ -159,7 +159,7 @@ void write_cell(Key key,Cell &cell){
     auto normal=[](P a,P b,P c){return P{(b.y-a.y)*(c.z-a.z)-(b.z-a.z)*(c.y-a.y),(b.z-a.z)*(c.x-a.x)-(b.x-a.x)*(c.z-a.z),(b.x-a.x)*(c.y-a.y)-(b.y-a.y)*(c.x-a.x)};};
     auto dot=[](P a,P b){return a.x*b.x+a.y*b.y+a.z*b.z;};
     for(auto &[key_id,group]:groups){
-        unsigned material=key_id & 0x7fffffffu;bool intact=(key_id>>31)!=0 || bridge_images.count(material);
+        unsigned material=key_id & 0x7fffffffu;bool intact=(key_id>>31)!=0 || bridge_images.count(material) || coastal_images.count(material) || pavement_details.count(material);
         vector<unsigned> result(group.size());
         size_t target=max<size_t>(3,group.size()*300/max<size_t>(300,cell.tris.size()));
         vector<unsigned char> lock(pos.size());
@@ -180,7 +180,7 @@ void write_cell(Key key,Cell &cell){
                 float cost=dot(d,d)+400*(1-clamp(dot(n,m)/(area*length),-1.f,1.f))+20*fabs(dot(d,m))/length;
                 if(cost<best){best=cost;source=t->source;}
             }
-            candidates.push_back({{result[i],result[i+1],result[i+2]},source,road_images.count(material)?area+10000:area,intact || coastal_images.count(material)!=0 || road_images.count(material)!=0});
+            candidates.push_back({{result[i],result[i+1],result[i+2]},source,road_images.count(material)?area+10000:area,intact || road_images.count(material)!=0});
         }
     }
     if(candidates.size()>300){
@@ -226,6 +226,8 @@ int main(){
     while(fscanf(coast,"%u",&image)==1)coastal_images.insert(image);fclose(coast);
     FILE *bridges=fopen("build/world/bridge-material-ids.txt","r");if(!bridges)return 1;
     while(fscanf(bridges,"%u",&image)==1)bridge_images.insert(image);fclose(bridges);
+    FILE *details=fopen("build/world/pavement-detail-ids.txt","r");if(!details)return 1;
+    while(fscanf(details,"%u",&image)==1)pavement_details.insert(image);fclose(details);
     unsigned serial=0;
     read("build/world/city-mesh.raw",[&](Tri t){Ref r;if(!fread(&r,sizeof r,1,refs))exit(1);if(t.kind!=2)distribute(t,serial,r.image);serial++;});
     fclose(refs);

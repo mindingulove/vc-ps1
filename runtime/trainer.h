@@ -46,7 +46,7 @@ static void trainer_input(int buttons,int edge){
         case 1:trainer_repair();trainer_repaired=1;break;
         case 2:
             police_disabled=!police_disabled;
-            if(police_disabled){crime_points=run.wanted=patrol_active=arrest_start=0;}
+            if(police_disabled){crime_points=run.wanted=patrol.road.active=arrest_start=0;}
             break;
         case 4:give_gun(1);break;
         case 5:give_gun(2);break;

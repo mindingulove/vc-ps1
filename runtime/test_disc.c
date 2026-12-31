@@ -382,8 +382,13 @@ int main(int argc,char **argv){
             }else {live->x=mark[0];live->y=mark[1];*chassis=mark[2]+40;}
             if(previous==10){
                 int *chef=(int *)(ram+(strtoul(getenv("VC_PED_BODY"),NULL,16)&0x1fffff))+9;
-                if(waiting==5){snapshot="build/disc/brawl-alley.ppm";want_capture=1;}
                 if(waiting>8 && chef[0])chef[8]=100;
+            }
+            if(previous==14 && waiting<88){
+                // Capture the return drive after the Ocean Drive frontage loads.
+                live->x=-19*64;live->y=-180*64;live->heading=100;
+                live->orbit_yaw=-1350;live->orbit_pitch=45;
+                if(waiting==80){snapshot="build/disc/brawl-return.ppm";want_capture=1;}
             }
             if(previous==12 && waiting%8==6 && state.on_foot)pressed=1u<<RETRO_DEVICE_ID_JOYPAD_X;
             continue;
@@ -681,26 +686,27 @@ int main(int argc,char **argv){
             continue;
         }
         if(variant && !strcmp(variant,"patrol-contact")){
-            static int aligned,hit,impact_y,player_y;
+            static int aligned,hit,impact_x,impact_y,player_x,player_y;
             int actor[6];
             memcpy(actor,ram+(strtoul(getenv("VC_TRAFFIC_HULL"),NULL,16)&0x1fffff)+2*sizeof(actor),sizeof(actor));
             if(state.frames==4){
-                int level=1;memcpy(ram+address+offsetof(struct State,wanted),&level,sizeof(level));
+                int level=2;memcpy(ram+address+offsetof(struct State,wanted),&level,sizeof(level));
             }
             if(!aligned && actor[0]){
-                int pose[]={actor[1],actor[2]-360,0,38};
+                int heading=(int)lround(atan2(actor[4],actor[5])*4096/(2*M_PI));
+                int pose[]={actor[1]-(actor[4]*300>>12),actor[2]-(actor[5]*300>>12),heading&4095,38};
                 memcpy(ram+address,pose,sizeof(pose));
                 aligned=1;
             }
             if(aligned)pressed=1u<<RETRO_DEVICE_ID_JOYPAD_B;
             if(!hit && state.solid_kind==14){
-                hit=1;impact_y=actor[2];player_y=state.y;
+                hit=1;impact_x=actor[1];impact_y=actor[2];player_x=state.x;player_y=state.y;
             }
-            if(hit && actor[0] && actor[2]-impact_y>64 && state.y-player_y>64){
-                printf("Patrol pushed %.2f m, player advanced %.2f m after impact\n",(actor[2]-impact_y)/64.,(state.y-player_y)/64.);
+            if(hit && actor[0] && hypot(actor[1]-impact_x,actor[2]-impact_y)>64 && hypot(state.x-player_x,state.y-player_y)>64){
+                printf("Patrol pushed %.2f m, player advanced %.2f m after impact\n",hypot(actor[1]-impact_x,actor[2]-impact_y)/64.,hypot(state.x-player_x,state.y-player_y)/64.);
                 return 0;
             }
-            if(state.frames>140)return 1;
+            if(state.frames>600)return 1;
             continue;
         }
         if(variant && !strcmp(variant,"ocean-facades")){
@@ -717,20 +723,157 @@ int main(int argc,char **argv){
             if(state.frames==148)return !state.city_drawn;
             pressed=0;continue;
         }
+        if(variant && (!strcmp(variant,"patrol-ocean153") || !strcmp(variant,"ambulance-ocean153"))){
+            int medic=!strcmp(variant,"ambulance-ocean153");
+            int hull[6],slot=medic?3:2;
+            unsigned hulls=strtoul(getenv("VC_TRAFFIC_HULL"),0,16)&0x1fffff;
+            memcpy(hull,ram+hulls+slot*sizeof(hull),sizeof(hull));
+            static int seen,queued;
+            static double initial,best=1000;
+            pressed=0;
+            if(state.frames==10){
+                int pose[]={4535,9804,2090,0};
+                memcpy(ram+address,pose,sizeof(pose));
+            }
+            if(state.frames==95){
+                if(medic){
+                    unsigned bodies=strtoul(getenv("VC_PED_BODY"),0,16)&0x1fffff;
+                    int ped[]={1,state.x,state.y+3*64,state.vehicle_height-40,0,0,4096,0,100};
+                    memcpy(ram+bodies,ped,sizeof(ped));
+                    ped[2]+=2*64;memcpy(ram+bodies+sizeof(ped),ped,sizeof(ped));
+                }else{
+                    int stars=2;memcpy(ram+address+offsetof(struct State,wanted),&stars,4);
+                }
+            }
+            if(hull[0]){
+                double d=hypot(hull[1]-state.x,hull[2]-state.y-(medic?3*64:0))/64.;
+                if(!seen){initial=d;seen=1;}
+                if(!queued){
+                    int bx=hull[1]+(14*64*hull[4]>>12),by=hull[2]+(14*64*hull[5]>>12);
+                    int parked[]={1,bx,by,hull[3],(int)lround(atan2(hull[4],hull[5])*4096/(2*M_PI)),0,0,0,0,0,0,1};
+                    memcpy(ram+(strtoul(getenv("VC_IMPACT"),0,16)&0x1fffff),parked,sizeof(parked));queued=1;
+                }
+                if(d<best)best=d;
+                if(d<=(medic?21:10)){
+                    printf("%s approached from %.1f m to %.1f m through queued traffic\n",variant,initial,d);return 0;
+                }
+            }
+            if(state.frames>1450){printf("%s spawned=%d start=%.1f closest=%.1f last=(%.2f,%.2f)\n",variant,seen,initial,best,hull[1]/64.,hull[2]/64.);return 1;}
+            continue;
+        }
+        if(variant && !strcmp(variant,"patrol-pass")){
+            pressed=0;
+            int h[6];memcpy(h,ram+(strtoul(getenv("VC_TRAFFIC_HULL"),0,16)&0x1fffff)+2*sizeof(h),sizeof(h));
+            static int blocked,bx,by,sn,cs,passed;
+            if(state.frames==10){
+                int stars=2;memcpy(ram+address+offsetof(struct State,wanted),&stars,4);
+            }
+            if(h[0] && !blocked){
+                sn=h[4];cs=h[5];bx=h[1]+(14*64*sn>>12);by=h[2]+(14*64*cs>>12);
+                int parked[]={1,bx,by,h[3],(int)lround(atan2(sn,cs)*4096/(2*M_PI)),0,0,0,0,0,0,1};
+                memcpy(ram+(strtoul(getenv("VC_IMPACT"),0,16)&0x1fffff),parked,sizeof(parked));
+                blocked=1;
+            }
+            if(blocked && h[0]){
+                double along=((h[1]-bx)*sn+(h[2]-by)*cs)/(4096.*64);
+                double side=fabs(((h[1]-bx)*cs-(h[2]-by)*sn)/(4096.*64));
+                if(fabs(along)<2 && side<2.2)return 1;
+                if(along>6)passed=1;
+                if(passed && hypot(h[1]-state.x,h[2]-state.y)<11*64){
+                    puts("Patrol cleared parked traffic and reached the player");return 0;
+                }
+            }
+            if(state.frames>1300){printf("Patrol pass blocked=%d passed=%d\n",blocked,passed);return 1;}
+            continue;
+        }
+        if(variant && !strcmp(variant,"street-casualties")){
+            pressed=0;
+            int peds[6][9],ambulance;
+            memcpy(peds,ram+(strtoul(getenv("VC_PED_BODY"),0,16)&0x1fffff),sizeof(peds));
+            memcpy(&ambulance,ram+(strtoul(getenv("VC_TRAFFIC_HULL"),0,16)&0x1fffff)+18*sizeof(int),4);
+            static int peak,target=-1,last,casualties;
+            int active=0,hurt=0;
+            for(int i=0;i<6;i++){
+                active+=!!peds[i][0];hurt+=peds[i][0] && peds[i][8]>=100;
+            }
+            if(active>peak)peak=active;
+            if(hurt>casualties)casualties=hurt;
+            if(active>=4 && hurt<2 && state.frames>=last+12){
+                // Position the car for a bumper impact with a naturally spawned walker.
+                // Damage, wanted level and emergency dispatch all run in the game.
+                double nearest=28*64;target=-1;
+                for(int i=0;i<6;i++){
+                    double d=hypot(peds[i][1]-state.x,peds[i][2]-state.y);
+                    if(peds[i][0] && !peds[i][6] && peds[i][8]<100 && d<nearest){target=i;nearest=d;}
+                }
+                if(target>=0){
+                    int pose[]={peds[target][1],peds[target][2]-175,0,54};
+                    memcpy(ram+address,pose,sizeof(pose));last=state.frames;
+                }
+            }else if(hurt>=2){
+                int stopped=0;memcpy(ram+address+offsetof(struct State,speed),&stopped,4);
+            }
+            if(ambulance && casualties>=2 && peak>2){
+                printf("%d active sidewalk pedestrians, %d vehicle casualties, ambulance dispatched\n",peak,casualties);return 0;
+            }
+            if(state.frames>1600){printf("Peak %d, casualties %d, wanted %d\n",peak,casualties,state.wanted);return 1;}
+            continue;
+        }
+        if(variant && !strcmp(variant,"ambulance-approach")){
+            pressed=0;
+            unsigned bodies=strtoul(getenv("VC_PED_BODY"),0,16)&0x1fffff;
+            unsigned hulls=strtoul(getenv("VC_TRAFFIC_HULL"),0,16)&0x1fffff;
+            int hull[6];
+            memcpy(hull,ram+hulls+3*sizeof(hull),sizeof(hull));
+            static int second,seen,parked,patient_x,patient_y,last_x,last_y,engine_sounded;
+            static double initial,nearest=1000;
+            if(state.frames==12 || (!second && state.vblanks>=1900)){
+                int extra=state.frames!=12;
+                int ped[]={1,state.x+2*64*extra,state.y+3*64,state.vehicle_height-40,0,0,4096,0,100};
+                memcpy(ram+bodies+extra*sizeof(ped),ped,sizeof(ped));
+                if(!extra){patient_x=ped[1];patient_y=ped[2];}
+                else second=1;
+            }
+            if(hull[0]){
+                if(!second)return 1;
+                double d=hypot(hull[1]-patient_x,hull[2]-patient_y)/64.;
+                if(!seen){seen=1;initial=d;if(hypot(hull[1]-state.x,hull[2]-state.y)<99.9*64)return 1;}
+                if(d<nearest)nearest=d;
+                if(state.solid_kind==15 || d<12)return 1;
+                int voices[24];
+                memcpy(voices,ram+(strtoul(getenv("VC_MOTOR_VOICES"),0,16)&0x1fffff),sizeof(voices));
+                if(voices[11] && voices[12])engine_sounded=1;
+                parked=d<=21 && hull[1]==last_x && hull[2]==last_y?parked+1:0;
+                last_x=hull[1];last_y=hull[2];
+                if(parked>=30 && engine_sounded){
+                    printf("Ambulance approached from %.1f m, stopped %.1f m from first patient, no player impact\n",initial,nearest);
+                    return 0;
+                }
+            }
+            if(state.frames>2200){printf("Ambulance arrived=%d initial=%.1f closest=%.1f m\n",seen,initial,nearest);return 1;}
+            continue;
+        }
         if(variant && (!strcmp(variant,"ambulance-view") || !strcmp(variant,"patrol-view"))){
+            pressed=0;
             int ambulance=!strcmp(variant,"ambulance-view");
             int hull[6];
             memcpy(hull,ram+(strtoul(getenv("VC_TRAFFIC_HULL"),NULL,16)&0x1fffff)+(ambulance?3:2)*sizeof(hull),sizeof(hull));
             if(state.frames==12){
                 if(ambulance){
                     int ped[]={1,state.x,state.y+3*64,state.vehicle_height-40,0,0,4096,0,100};
-                    memcpy(ram+(strtoul(getenv("VC_PED_BODY"),NULL,16)&0x1fffff),ped,sizeof(ped));
+                    unsigned bodies=strtoul(getenv("VC_PED_BODY"),NULL,16)&0x1fffff;
+                    memcpy(ram+bodies,ped,sizeof(ped));
+                    ped[1]+=2*64;
+                    memcpy(ram+bodies+sizeof(ped),ped,sizeof(ped));
                 }else{
-                    int level=1;memcpy(ram+address+offsetof(struct State,wanted),&level,4);
+                    int level=2;memcpy(ram+address+offsetof(struct State,wanted),&level,4);
                 }
             }
             static int seen;
             if(hull[0] && !seen){
+                double distance=hypot(hull[1]-state.x,hull[2]-state.y)/64.;
+                printf("%s first dispatched %.1f m from player at game frame %d\n",variant,distance,state.frames);
+                if(distance<(ambulance?99.9:39.9))return 1;
                 int pose[]={hull[1]+(ambulance?6:2)*64,hull[2]+(ambulance?3:0)*64,ambulance?2750:3072,0};
                 if(ambulance)memcpy(ram+address,pose,sizeof(pose));
                 else{
@@ -745,15 +888,30 @@ int main(int argc,char **argv){
                 want_capture=1;
             }
             if(seen && state.frames>=seen+6)return ambulance?!hull[0]:!state.on_foot;
-            if(state.frames>160)return 1;
+            if(state.frames>1400)return 1;
             continue;
         }
         if(variant && !strcmp(variant,"patrol-response")){
+            pressed=0;
+            static int escalated;
             if(state.frames==4){
                 int level=1;memcpy(ram+address+offsetof(struct State,wanted),&level,4);
-                int yaw=2048;memcpy(ram+address+offsetof(struct State,orbit_yaw),&yaw,4);
+            }
+            if(!escalated){
+                int active;memcpy(&active,ram+(strtoul(getenv("VC_TRAFFIC_HULL"),NULL,16)&0x1fffff)+12*sizeof(int),4);
+                if(active)return 1;
+                if(state.vblanks<540)continue;
+                int level=2;memcpy(ram+address+offsetof(struct State,wanted),&level,4);
+                escalated=1;
             }
             static int seen,siren;
+            if(state.wanted){
+                int h[6];memcpy(h,ram+(strtoul(getenv("VC_TRAFFIC_HULL"),NULL,16)&0x1fffff)+2*sizeof(h),sizeof(h));
+                if(h[0]){
+                    int yaw=((int)lround(atan2(h[1]-state.x,h[2]-state.y)*4096/(2*M_PI))-state.heading)&4095;
+                    memcpy(ram+address+offsetof(struct State,orbit_yaw),&yaw,4);
+                }
+            }
             if(state.police_beacons && !seen && state.siren_volume){snapshot="build/disc/patrol-response.ppm";want_capture=1;}
             seen|=state.police_beacons;siren|=state.siren_volume;
             static int arrest,release_y;
@@ -775,7 +933,7 @@ int main(int argc,char **argv){
                     return !state.on_foot || state.weapon || state.ammo || state.player_y>release_y-40;
                 }
             }
-            if(state.frames>250){printf("Patrol result %d %d wanted %d\n",seen,siren,state.wanted);return 1;}
+            if(state.frames>900){printf("Patrol result %d %d wanted %d\n",seen,siren,state.wanted);return 1;}
             continue;
         }
         if(variant && (!strcmp(variant,"median-traffic155") || !strcmp(variant,"median-traffic284"))){
@@ -1212,7 +1370,7 @@ int main(int argc,char **argv){
             }
             continue;
         }
-        static const struct {const char *name;double x,y;int heading,yaw;} views[]={
+        static const struct {const char *name;double x,y;int heading,yaw,pitch;} views[]={
             {"starlite-curb",43.86,58.39,3072,0},{"starlite-approach",51.22,47.59,0,-680},
             {"facade294",99.89,294.27,3072,0},{"facade430",128.05,429.91,0,-650},
             {"ocean-sidewalk",63,135,0,700},
@@ -1224,6 +1382,9 @@ int main(int argc,char **argv){
             {"median242",-327.70,-242.17,3780,0},{"median100",-388.16,-100.34,0,0},
             {"wash435",-69.22,434.94,3127,480},{"grass528",-25.61,528.42,3735,0},{"grass532",-28.31,532.20,3735,0},{"wash429",-69.92,429,772,-1024},{"signals562",4.84,562.44,4052,-600},
             {"yard170",-404.30,170.39,1024,0},{"yard182",-380.41,181.92,1024,0},{"yard194",-339.31,194.63,2048,0},
+            {"neon-ocean-night",55,39,3072,0},{"neon-ocean-day",55,39,3072,0},
+            {"star-mid-west",-277,822,3072,0},{"star-mid-east",-277,822,1024,0},
+            {"docks-mid",-745,344,3072,0},{"roosevelt-mid",-610,1310,1024,0},
             {"star831",-207.16,831.02,3072,0},{"star807",-405.48,807.42,3072,0},
             {"star800",-443.81,800.73,1024,0},{"star794",-557.41,794.88,3072,0},
             {"roosevelt",-653,1308,1024,0},{"dockspan",-632,347,3072,0},
@@ -1244,16 +1405,37 @@ int main(int argc,char **argv){
             {"road726north",-42.75,726.44,3904,0},{"street834",10.28,833.98,52,1000},{"street923",-16.56,922.75,2224,0},
             {"shore712",21.14,712.16,0,0},{"island1293",30.88,1293.56,3498,1024},{"floor1109",78.78,1109.55,399,0},{"floor787",-22.77,787.48,0,0},{"bridge813",58.36,812.61,1024,600},{"bridge825side",66.77,825.48,3207,1024},{"bridge825",66.77,825.48,3207,-1024},{"wall888",205.56,888.23,0,0},
             {"street983",157.72,982.88,536,0},{"street1073",45.73,1072.81,2236,1024},
-            {"street1092",71.94,1092.41,3295,600}
+            {"street1092",71.94,1092.41,3295,600},
+            {"quay988",-1043.33,988.50,0,400,320},{"jetty916",-1044.63,915.78,510,0},
+            {"bridge775",-1010.91,775.50,2950,500,168},{"pier938",140.56,937.81,2890,-360,168},
+            {"skyline907",62.11,907.17,2670,0},
+            {"ocean-grass94",62.97,94.03,2180,-1300,100},
+            {"ocean-lines15",36.41,15.25,170,0,90},
+            {"ocean-lines83",47.52,83.61,0,150,185},{"ocean-lines83-reverse",47.52,83.61,2048,0,185},
+            {"tides-approach42",39.80,42.14,220,-220,-75},
+            {"pillar724",-38.05,724.28,3000,-470},
+            {"brown332",-23.20,332.34,1160,0},{"brown328",-1.11,327.69,1160,0},
+            {"hospital-east",-333.31,189.33,3920,0},{"hospital-west",-408.05,166.70,3500,0},
+            {"green166",-362.95,-166.63,900,0},{"green166-side",-362.95,-166.63,900,410},
+            {"alley-sidewall",-7.88,-33.95,3088,1024},
+            {"road-edge351",96.97,350.88,220,0},{"road-edge355",98.34,354.66,220,440},
+            {"verge160",72,160,165,380},{"verge250",82,250,165,380},
+            {"verge430",143,430,245,380},{"verge520",183,520,245,380},
+            {"verge475",163.72,475.45,245,380},{"road-edge355-side",98.34,354.66,220,-1024}
         };
         int scene=-1;
         if(variant)for(unsigned i=0;i<sizeof(views)/sizeof(*views);i++)if(!strcmp(variant,views[i].name))scene=(int)i;
         if(scene>=0 && state.frames>=6){
             int t=state.frames-6;pressed=0;
-            if(!t){
+            // The emulator can yield mid-physics and overwrite an injected pose.
+            // Retry during setup if the first frame did not take it.
+            if(!t || (t<=4 && (abs(state.x-(int)lround(views[scene].x*64))>64 ||
+                                abs(state.y-(int)lround(views[scene].y*64))>64))){
                 int pose[]={(int)lround(views[scene].x*64),(int)lround(views[scene].y*64),views[scene].heading,0};
                 memcpy(ram+address,pose,sizeof(pose));
             }
+            if(!strcmp(variant,"neon-ocean-night") && (t==20 || t==25))
+                pressed=(1u<<RETRO_DEVICE_ID_JOYPAD_L2)|(1u<<RETRO_DEVICE_ID_JOYPAD_SELECT);
             if(t==65 && (!strcmp(variant,"highway-drive") || !strcmp(variant,"highway2363") || !strcmp(variant,"north2234"))){
                 // Both roads cross lower terrain at the same XY. Start the car on the deck.
                 const char *height_symbol=getenv("VC_CHASSIS"),*ready_symbol=getenv("VC_SUSPENSION_READY");
@@ -1262,6 +1444,8 @@ int main(int argc,char **argv){
                 memcpy(ram+(strtoul(height_symbol,NULL,16)&0x1fffff),&z,sizeof(z));
                 memcpy(ram+(strtoul(ready_symbol,NULL,16)&0x1fffff),&ready,sizeof(ready));
             }
+            if(views[scene].pitch)
+                memcpy(ram+address+offsetof(struct State,orbit_pitch),&views[scene].pitch,sizeof(int));
             memcpy(ram+address+offsetof(struct State,orbit_yaw),&views[scene].yaw,sizeof(int));
             static char path[96];
             static int first_building=-1;
@@ -1286,11 +1470,12 @@ int main(int argc,char **argv){
                 printf("First visible building page at frame %d after arrival\n",first_building);
                 printf("Chassis %.2f m, grounded %d, camera boom %.2f m\n",state.vehicle_height/64.,state.grounded,state.camera_distance/64.);
                 printf("%s at %.2f %.2f: %d cells, %d signals, %d vehicle lamps\n",variant,state.x/64.,state.y/64.,state.city_drawn,state.signal_lights,state.vehicle_lights);
+                if(!strcmp(variant,"neon-ocean-night") && state.clock_minute>=5*60)return 1;
                 if(!strcmp(variant,"highway2363") || !strcmp(variant,"north2234"))
                     return state.grounded!=4 || abs(state.vehicle_height-(!strcmp(variant,"north2234")?866:531))>48;
                 if(!strcmp(variant,"bridge920"))
                     return state.grounded!=4 || state.vehicle_height<4*64 || state.vehicle_height>5*64 || state.camera_distance<5*64;
-                if(!strncmp(variant,"starlite-",9))return state.stream!=3;
+                if(!strncmp(variant,"starlite-",9) || !strcmp(variant,"ocean-grass94"))return state.stream!=3;
                 if(!strncmp(variant,"facade",6)){
                     printf("%d near building pages at %s\n",state.building_pages,variant);
                     return state.building_pages<(!strcmp(variant,"facade294")?3:5);
@@ -1372,7 +1557,8 @@ int main(int argc,char **argv){
             if(t==5)pressed=1u<<RETRO_DEVICE_ID_JOYPAD_R2;
             if(t>=8 && t<53)pressed|=1u<<RETRO_DEVICE_ID_JOYPAD_R;
             if(t==16)pressed|=1u<<RETRO_DEVICE_ID_JOYPAD_L2;
-            if(t==24 || t==68 || t==107)pressed|=1u<<RETRO_DEVICE_ID_JOYPAD_A;
+            if(t==24 || t==68 || (t>=107 && t<135 && state.shots<3 && (t&1)))
+                pressed|=1u<<RETRO_DEVICE_ID_JOYPAD_A;
             if(t>=7){
                 const int *p=(const int *)(ram+(strtoul(getenv("VC_PED_BODY"),NULL,16)&0x1fffff));
                 int xy[]={p[1]-(t>=53?28:80),p[2]-260};
@@ -1544,7 +1730,9 @@ int main(int argc,char **argv){
                 int pose[]={54*64-230,(t==0?102:63)*64,0,0};
                 memcpy(ram+address,pose,sizeof(pose));
             }
-            if(t==10 || t==18)pressed=1u<<RETRO_DEVICE_ID_JOYPAD_X;
+            // Hold each press through an analog-controller poll while the
+            // arrival stream is busy. Entry and exit still require two edges.
+            if((t>=9 && t<=12) || (t>=17 && t<=20))pressed=1u<<RETRO_DEVICE_ID_JOYPAD_X;
             if(t==15){
                 int pose[]={54*64-90,63*64,0};
                 memcpy(ram+address+offsetof(struct State,player_x),pose,sizeof(pose));
@@ -1732,6 +1920,37 @@ int main(int argc,char **argv){
             if(t>260)return 1;
             continue;
         }
+        if(variant && !strcmp(variant,"ped-sprites")){
+            static const int distances[]={24,19,14,19,24};
+            static const int expected[]={1,1,0,0,1};
+            static int phase,ticks;
+            int *ped=(int*)(ram+(strtoul(getenv("VC_PED_BODY"),NULL,16)&0x1fffff))+9;
+            unsigned mask=*(unsigned*)(ram+(strtoul(getenv("VC_PED_SPRITES"),NULL,16)&0x1fffff));
+            struct State *live=(struct State*)(ram+address);
+            pressed=0;
+            if(state.frames>160)return 1;
+            if(phase==5){
+                // Look down the northern sidewalk toward the second fixed walker.
+                live->on_foot=1;live->player_heading=live->orbit_yaw=0;
+                live->player_x=57*64;live->player_y=38*64;
+                if(state.stream!=3 || ++ticks<24)continue;
+                int distance=ped[2]-state.player_y+state.camera_distance;
+                printf("Northern sidewalk: %.1f m, sprite %d\n",distance/64.,!!(mask&2));
+                return !(ped[0] && distance>55*64 && (mask&2) && (state.actor_mask&8));
+            }
+            if(!ped[0] || state.frames<12)continue;
+            if(++ticks==8){
+                printf("Pedestrian at %d m: sprite %d, visible %d\n",distances[phase],!!(mask&2),!!(state.actor_mask&8));
+                if(!(state.actor_mask&8) || !!(mask&2)!=expected[phase])return 1;
+                ++phase;
+                ticks=0;
+                if(phase==5)continue;
+            }
+            live->on_foot=1;live->player_heading=live->orbit_yaw=0;
+            live->player_x=ped[1];live->player_y=ped[2]-distances[phase]*64+state.camera_distance;
+            *(int*)(ram+(strtoul(getenv("VC_FOOT_HEIGHT"),NULL,16)&0x1fffff))=ped[3];
+            continue;
+        }
         if(variant && !strcmp(variant,"ped-clearance") && state.frames>=6){
             static int checks,positioned,seen;
             int t=state.frames-6;
@@ -1901,6 +2120,65 @@ int main(int argc,char **argv){
             }
             continue;
         }
+        if(variant && !strcmp(variant,"sidewalk344")){
+            int t=state.frames;
+            if(t==6){
+                int pose[]={-2938,21983,928,0};
+                memcpy(ram+address,pose,sizeof(pose));
+            }
+            static int initial_hits;
+            if(t==85)initial_hits=state.solid_hits;
+            pressed=t>=85?1u<<RETRO_DEVICE_ID_JOYPAD_B:0;
+            if(t>85 && state.x>=-34*64){
+                printf("Passed sidewalk obstruction at %.2f %.2f, hits %d, wheels grounded %d\n",
+                       state.x/64.,state.y/64.,state.solid_hits-initial_hits,state.grounded);
+                return state.solid_hits!=initial_hits || state.grounded<3;
+            }
+            if(t==142)return 1;
+            continue;
+        }
+        if(variant && !strcmp(variant,"truck-queue")){
+            pressed=0;
+            // The parked truck has already been pushed off its original route.
+            unsigned route=strtoul(getenv("VC_WALKERS"),NULL,16)&0x1fffff;
+            unsigned impact=strtoul(getenv("VC_IMPACT"),NULL,16)&0x1fffff;
+            unsigned ids=strtoul(getenv("VC_ROSTER_IDS"),NULL,16)&0x1fffff;
+            unsigned request=strtoul(getenv("VC_AMBIENT_REQUEST"),NULL,16)&0x1fffff;
+            int x=98*64,y=355*64,truck_y=y+56*64,truck=39,sedan=5;
+            static int start,stopped;
+            if(state.frames==6){int pose[]={x,y,0,0};memcpy(ram+address,pose,sizeof(pose));}
+            if(!start && state.frames>=100){
+                int loaded[2];memcpy(loaded,ram+ids+4,sizeof(loaded));
+                if(loaded[0]!=truck)memcpy(ram+request+4,&truck,4);
+                if(loaded[1]!=sedan)memcpy(ram+request+8,&sedan,4);
+                if(loaded[0]==truck && loaded[1]==sedan){
+                    int z=state.vehicle_height-40,sy=truck_y-17*64;
+                    int parked[12]={1,x,truck_y,z,0};
+                    int lane[17]={1,0,0,x,sy,z,0,100*64,0,0,100*64,0,x,sy,z,0,0};
+                    memcpy(ram+impact,parked,sizeof(parked));
+                    memcpy(ram+route+sizeof(lane),lane,sizeof(lane));
+                    start=state.frames;
+                }else if(state.frames>400){printf("Queue models %d and %d failed to load\n",loaded[0],loaded[1]);return 1;}
+            }
+            if(start && state.frames>start){
+                int sy;memcpy(&sy,ram+route+(17+4)*4,4);
+                // Packed truck tail is 644 units behind its origin. Sedan nose is 166 units ahead.
+                int gap=truck_y-644-(sy+166);
+                if(gap<0){printf("Queue gap %d at frame %d, route y %d\n",gap,state.frames-start,sy);return 1;}
+                if(!stopped && state.frames-start>65){
+                    if(gap>36){printf("Sedan stopped %d units short\n",gap);return 1;}
+                    int hit[12]={1,x,sy,state.vehicle_height-40,0,0,48};
+                    memcpy(ram+impact+sizeof(hit),hit,sizeof(hit));stopped=state.frames;
+                }
+                if(stopped && state.frames-stopped>=5){
+                    int hit[12];memcpy(hit,ram+impact+sizeof(hit),sizeof(hit));
+                    int final_gap=truck_y-644-(hit[2]+166);
+                    printf("Stopped sedan %.2f m behind truck, gap after shunt %.2f m\n",gap/64.,final_gap/64.);
+                    return final_gap<0 || hit[6]!=0;
+                }
+            }
+            continue;
+        }
         if(variant && !strcmp(variant,"traffic-close")){
             static int start;
             int x=8195,y=27514;
@@ -1925,9 +2203,29 @@ int main(int argc,char **argv){
                 printf("Traffic model %d, %s, visible %d, full detail %d\n",id,
                        t==12?"beside player":t==26?"35 m ahead":"18 m ahead",state.actor_mask&1,state.traffic_near&1);
                 if(!(state.actor_mask&1) || (state.traffic_near&1)!=(t==12))return 1;
-                if(t==40)return 0;
-                if(t==26)continue;
-                snapshot="build/disc/traffic-close.ppm";want_capture=1;
+                if(t==12){snapshot="build/disc/traffic-close.ppm";want_capture=1;}
+            }
+            if(t==42){
+                int car[]={1,x-64,y+9*64,state.vehicle_height-40,1200,0,0,0,0,0,0};
+                memcpy(ram+(strtoul(getenv("VC_IMPACT"),NULL,16)&0x1fffff),car,sizeof(car));
+            }
+            if(t==48){snapshot="build/disc/traffic-road.ppm";want_capture=1;}
+            if(t==51 && !(state.actor_mask&1))return 1;
+            if(t==52 || t==66 || t==80){
+                int distance=t==52?78:t==66?28:5;
+                int car[]={1,x+2*64,y+distance*64,state.vehicle_height-40,0,0,0,0,0,0,0};
+                memcpy(ram+(strtoul(getenv("VC_IMPACT"),NULL,16)&0x1fffff),car,sizeof(car));
+            }
+            if(t==63 || t==77){
+                snapshot=t==63?"build/disc/traffic-sprite.ppm":"build/disc/traffic-lod.ppm";
+                want_capture=1;
+            }
+            if(t==64 || t==78 || t==92){
+                unsigned sprite;
+                memcpy(&sprite,ram+(strtoul(getenv("VC_TRAFFIC_SPRITES"),NULL,16)&0x1fffff),sizeof(sprite));
+                printf("Traffic approach frame %d, visible %d, sprite %u, full %d\n",t,state.actor_mask&1,sprite&1,state.traffic_near&1);
+                if(!(state.actor_mask&1) || (sprite&1)!=(t==64) || (state.traffic_near&1)!=(t==92))return 1;
+                if(t==92)return 0;
             }
             continue;
         }
@@ -2436,7 +2734,7 @@ int main(int argc,char **argv){
             if(f==17){idle_peak=peak;peak=0;}
             if(f>=18 && f<=27)pressed=1u<<RETRO_DEVICE_ID_JOYPAD_L3;
             if(f==30){horn_peak=peak;peak=0;}
-            if(f==32 || f==130)pressed=1u<<RETRO_DEVICE_ID_JOYPAD_X;
+            if(f>=32 && f<=34)pressed=1u<<RETRO_DEVICE_ID_JOYPAD_X;
             if(f==39){
                 if(!state.on_foot){printf("Exit failed\n");return 1;}
                 start_y=state.player_y;
@@ -2449,8 +2747,12 @@ int main(int argc,char **argv){
             }
             if(f>=79 && f<=98)pressed=1u<<RETRO_DEVICE_ID_JOYPAD_R3;
             if(f==89){snapshot="build/disc/tommy.ppm";want_capture=1;}
-            if(f>=100 && f<122)pressed=1u<<RETRO_DEVICE_ID_JOYPAD_DOWN;
-            if(f==140){
+            // Walk back to the door. Backward and forward strides differ.
+            if(f>=100 && state.on_foot){
+                if(state.player_y>start_y+24)pressed=1u<<RETRO_DEVICE_ID_JOYPAD_DOWN;
+                else if((f%8)<4)pressed=1u<<RETRO_DEVICE_ID_JOYPAD_X;
+            }
+            if(f==210){
                 printf("Tommy exited, walked %d steps, re-entered=%d. Captured PCM peaks: engine %d, horn %d, footsteps %d; refresh %.0f Hz.\n",
                        state.steps,!state.on_foot,idle_peak,horn_peak,step_peak,av.timing.sample_rate);
                 fclose(sound_capture);sound_capture=NULL;
@@ -2514,7 +2816,7 @@ int main(int argc,char **argv){
             int desired=(int)lround(atan2(target_x-state.x/64.,12.)*4096/(2*M_PI));
             int error=((desired-state.heading+6144)&4095)-2048;
             pressed=1u<<RETRO_DEVICE_ID_JOYPAD_B;
-            if(dark && (state.frames==5 || state.frames==8))pressed|=(1u<<RETRO_DEVICE_ID_JOYPAD_L2)|(1u<<RETRO_DEVICE_ID_JOYPAD_SELECT);
+            if(dark && state.clock_minute>=360 && state.frames%6==0)pressed|=(1u<<RETRO_DEVICE_ID_JOYPAD_L2)|(1u<<RETRO_DEVICE_ID_JOYPAD_SELECT);
             if(error< -65)pressed|=1u<<RETRO_DEVICE_ID_JOYPAD_LEFT;
             if(error>65)pressed|=1u<<RETRO_DEVICE_ID_JOYPAD_RIGHT;
             continue;

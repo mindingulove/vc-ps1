@@ -123,6 +123,16 @@ static void packer_wheel_contact(int x,int y,int ref,struct GroundSample *ground
     }
 }
 static int foot_height;
+static __attribute__((noinline)) int vehicle_boxes_overlap(int dx,int dy,int w,int l,int h,int pw,int pl,int ph){
+    int span=w+l+pw+pl;
+    if(abs(dx)>span || abs(dy)>span)return 0;
+    int sn=isin(h),cs=icos(h),ps=isin(ph),pc=icos(ph);
+    int rc=abs(icos(h-ph)),rs=abs(isin(h-ph));
+    return abs((dx*cs-dy*sn)>>12)<w+((pw*rc+pl*rs)>>12) &&
+           abs((dx*sn+dy*cs)>>12)<l+((pl*rc+pw*rs)>>12) &&
+           abs((dx*pc-dy*ps)>>12)<pw+((w*rc+l*rs)>>12) &&
+           abs((dx*ps+dy*pc)>>12)<pl+((l*rc+w*rs)>>12);
+}
 static int hull_overlaps_player(int w,int l,int x,int y,int z,int h){
     int sn=isin(h),cs=icos(h);
     if(run.on_foot && abs(foot_height-z)<80){
@@ -130,13 +140,9 @@ static int hull_overlaps_player(int w,int l,int x,int y,int z,int h){
         if(abs(dx)<w+l+32 && abs(dy)<w+l+32 &&
            abs((dx*cs-dy*sn)>>12)<w+32 && abs((dx*sn+dy*cs)>>12)<l+32)return 1;
     }
-    int dx=run.x-x,dy=run.y-y,pw=vehicle_half(run.vehicle_model,0),pl=vehicle_half(run.vehicle_model,1);
-    if(abs(z-(chassis_height-40))>95 || abs(dx)>w+l+pw+pl || abs(dy)>w+l+pw+pl)return 0;
-    int ps=isin(run.heading),pc=icos(run.heading),rc=abs(icos(h-run.heading)),rs=abs(isin(h-run.heading));
-    return abs((dx*cs-dy*sn)>>12)<w+((pw*rc+pl*rs)>>12) &&
-           abs((dx*sn+dy*cs)>>12)<l+((pl*rc+pw*rs)>>12) &&
-           abs((dx*pc-dy*ps)>>12)<pw+((w*rc+l*rs)>>12) &&
-           abs((dx*ps+dy*pc)>>12)<pl+((l*rc+w*rs)>>12);
+    return abs(z-(chassis_height-40))<=95 &&
+           vehicle_boxes_overlap(run.x-x,run.y-y,w,l,h,vehicle_half(run.vehicle_model,0),
+                                 vehicle_half(run.vehicle_model,1),run.heading);
 }
 static int traffic_overlaps_player(int owner,int x,int y,int z,int h){
     return hull_overlaps_player(vehicle_half(owner,0),vehicle_half(owner,1),x,y,z,h);

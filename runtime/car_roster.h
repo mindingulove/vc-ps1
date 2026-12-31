@@ -1,9 +1,9 @@
 #include "car_index.h"
 #include "car_lod_index.h"
 struct TrafficLod {
-    unsigned short np,nf,source[240];
-    struct Point points[240];
-    struct Face faces[320];
+    unsigned short np,nf,source[TRAFFIC_LOD_POINTS];
+    struct Point points[TRAFFIC_LOD_POINTS];
+    struct Face faces[TRAFFIC_LOD_FACES];
     struct Wheel wheels[4];
 };
 static struct TrafficLod traffic_lod[3];
@@ -13,6 +13,8 @@ static struct Mesh roster_meshes[3];
 static int ambient_request[3]={-1,-1,-1};
 static unsigned ambient_sequence=4;
 static int roster_requested=-1;
+static unsigned char traffic_paint[3]={1,6,4};
+static unsigned char paint_counter[COUNT(car_index)];
 static CdlFILE roster_file;
 
 // Packed point padding stores accumulated signed offsets so repair is lossless.
@@ -93,7 +95,7 @@ static void load_roster_car(void){
     if(np>COUNT(screen) || 8+8*np+14*nf>sectors*2048)return;
     const unsigned short *lod=(const unsigned short*)(page_input+(sectors+2)*512);
     unsigned ln=lod[0],lf=lod[1];
-    if(!ln || ln>240 || !lf || lf>320 || 4+sizeof(struct Point)*ln+lf*sizeof(struct Face)>car_lod_index[id].extra*2048u)return;
+    if(!ln || ln>TRAFFIC_LOD_POINTS || !lf || lf>TRAFFIC_LOD_FACES || 4+sizeof(struct Point)*ln+lf*sizeof(struct Face)>car_lod_index[id].extra*2048u)return;
     struct TrafficLod *low=traffic_lod+owner;
     const struct Point *shell=(const struct Point*)(lod+2);
     for(unsigned i=0;i<ln;i++)if((unsigned short)shell[i].pad>=np)return;
@@ -128,9 +130,10 @@ static void load_roster_car(void){
     roster_meshes[owner]=(struct Mesh){points,(struct Face*)(points+np),np,nf};
     struct Face *faces=(struct Face*)(points+np);
     RECT tile={64+64*owner,480,64,32};
-    static unsigned paint_counter[COUNT(car_index)];
-    unsigned variant=paint_counter[id]++ % paint_spans[id][1];
+    unsigned variant=paint_counter[id];
+    paint_counter[id]=(variant+1)%paint_spans[id][1];
     const unsigned char *pair=paint_pairs[paint_spans[id][0]+variant];
+    traffic_paint[owner]=pair[0];
     unsigned short *pixels=(unsigned short*)(page_input+words);
     for(int slot=0;slot<8;slot++){
         int channel=roster_tile_paints[id][slot];

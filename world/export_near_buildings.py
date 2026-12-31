@@ -3,12 +3,36 @@ from pathlib import Path
 import bpy,numpy as np,struct,json,sys
 root=Path(__file__).resolve().parents[1];sys.path.insert(0,str(root))
 from planar import dissolved_copy
+from mathutils.bvhtree import BVHTree
 out=root/'build/world';paths=json.loads((out/'city-images.json').read_text());images={p:i for i,p in enumerate(paths)}
 sys.path.insert(0,str(root/'world'))
 from palm_trunks import triangular_palm
 from resolve_generic import resolve_shared_textures
 resolve_shared_textures(out/'textures/generic')
 origin=np.array([216.6577148,-1275.393677,9.697433472])
+def surface_supported(mesh, target, check_slivers=False):
+    """Check interiors of original triangles, including skinny wall panels."""
+    vertices=[v.co for v in target.vertices]
+    tree=BVHTree.FromPolygons(vertices,[t.vertices[:] for t in target.loop_triangles],all_triangles=True)
+    for triangle in mesh.loop_triangles:
+        a,b,c=(mesh.vertices[i].co for i in triangle.vertices)
+        normal=(b-a).cross(c-a)
+        if normal.length<=.125:
+            continue
+        longest=max((b-a).length,(c-b).length,(a-c).length)
+        if check_slivers and longest>12 and normal.length/longest<1/64:
+            # This replacement panel is thinner than one geometry unit. Its
+            # quantized vertices can fold even when a ray hits the original.
+            return False
+        normal.normalize()
+        middle=(a+b+c)/3
+        for sample in (middle,.65*a+.35*middle,.65*b+.35*middle,.65*c+.35*middle):
+            if tree.ray_cast(sample+normal*.08,-normal,.16)[0] is not None:
+                break
+        else:
+            return False
+    return True
+
 cache={};entries=[];ranges=[];source_pos=0
 objects=[o for o in bpy.context.visible_objects if o.type=='MESH' and 'ipl_seq' in o]
 palm_counts={}
@@ -28,6 +52,12 @@ with (out/'near-building.raw').open('wb') as bank:
         cache[mesh]=None
         if building:
             copy=dissolved_copy(mesh);copy.calc_loop_triangles()
+            # A dissolved concave n-gon can bridge an opening or lose a
+            # sliver of facade. Keep the authored triangulation in that case.
+            if not surface_supported(mesh,copy) or not surface_supported(copy,mesh,check_slivers=True):
+                bpy.data.meshes.remove(copy)
+                copy=mesh.copy()
+                copy.calc_loop_triangles()
             try:
                 p=np.array([v.co[:] for v in copy.vertices])
                 ids=np.array([t.vertices[:] for t in copy.loop_triangles],dtype=int)

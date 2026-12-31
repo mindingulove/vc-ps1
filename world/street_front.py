@@ -8,7 +8,7 @@ def pixels(path):
     with Image.open(path) as im:
         return np.asarray(im.convert('RGBA'))
 
-def front_texture(tri,paths):
+def front_texture(tri,paths,*,protect_opaque=False):
     p=tri['p'].astype(float)
     n=np.cross(p[:,1]-p[:,0],p[:,2]-p[:,0])
     glass=np.array(['hotelwindow' in paths[i] for i in tri['img']])
@@ -46,9 +46,49 @@ def front_texture(tri,paths):
             mask &= color[:,:,3]>=96
         else:
             color=np.broadcast_to((*tri['rgb'][i,:3],255),(*z.shape,4))
+        if tri['rgb'][i,3] == 2:
+            color=color.copy()
+            color[:,:,:3] -= ((color[:,:,:3].astype('u2')+3)//4).astype('u1')
         rgba[y:Y+1,x:X+1][mask]=color[mask]
         win[mask]=z[mask]
     # Keep roofs, soffits and returns on their own retail materials.
     chosen &= n[:,0]>.55*np.linalg.norm(n,axis=1)
     coords=np.rint(np.clip((uv-low)/span,0,1)*[63,31]).astype(int)
-    return Image.fromarray(rgba).resize((64,32),Image.Resampling.BOX),chosen,coords
+    sheet=Image.fromarray(rgba).resize((64,32),Image.Resampling.BOX)
+    if not protect_opaque:
+        return sheet,chosen,coords
+    image=np.array(sheet)
+    # PS1 affine interpolation and integer UVs can reach an adjacent texel.
+    # On an opaque source triangle, fill transparent samples from its own
+    # material. Cutout materials keep their original alpha and UVs.
+    for i in np.flatnonzero(chosen):
+        path=paths[tri['img'][i]]
+        tex=pixels(path) if path else None
+        if tex is not None and tex[:,:,3].min()<96:
+            chosen[i]=False
+            continue
+        q=coords[i]
+        low_px=np.maximum(q.min(0)-1,0)
+        high_px=np.minimum(q.max(0)+1,[63,31])
+        x,y=low_px
+        X,Y=high_px
+        patch=image[y:Y+1,x:X+1]
+        if np.all(patch[:,:,3]>=96):
+            continue
+        yy,xx=np.mgrid[y:Y+1,x:X+1]
+        rel=np.stack((xx-x,yy-y),axis=-1)+low_px-q[0]
+        basis=(q[1:]-q[0]).T
+        weights=rel@np.linalg.pinv(basis).T
+        bary=np.concatenate((1-weights.sum(2,keepdims=True),weights),axis=2)
+        # Closest point in the triangle supplies a one-texel gutter, also
+        # for thin signs whose corners round to a line in the atlas.
+        bary=np.maximum(0,bary)
+        bary/=bary.sum(2,keepdims=True)
+        sample=(patch[:,:,3]<96)&(np.max(abs(bary@q-np.stack((xx,yy),axis=-1)),axis=2)<=1.5)
+        if tex is None:
+            patch[sample]=(*tri['rgb'][i,:3],255)
+        else:
+            uv=bary[sample]@tri['uv'][i]
+            h,w=tex.shape[:2]
+            patch[sample]=tex[np.floor((1-uv[:,1])*h).astype(int)%h,np.floor(uv[:,0]*w).astype(int)%w]
+    return Image.fromarray(image),chosen,coords

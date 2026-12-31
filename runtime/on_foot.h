@@ -78,11 +78,11 @@ static int walkable(int x,int y){
 // 0 is the Infernus. Traffic slots initially contain the taxi and Sentinel.
 
 static struct PedBody pulled_drivers[2];
-static int thrown_until[2];
+static int thrown_until[STREET_PEDS];
 
 static void pull_pedestrian(void){
     int best=-1,nearest=UNIT*UNIT+1;
-    for(int i=0;i<2;i++){
+    for(int i=0;i<STREET_PEDS;i++){
         struct PedBody *p=ped_bodies+i;
         int dx=p->x-run.player_x,dy=p->y-run.player_y;
         if(!p->active || p->down_until || abs(p->z-foot_height)>48 || abs(dx)>UNIT || abs(dy)>UNIT)continue;
@@ -111,6 +111,9 @@ static void enter_nearest_car(void){
         if(i>=0 && !traffic_hulls[i].active)continue;
         if(i==0 && car_objective(run.story_step) && traffic_models[i]==target_owner)continue;
         int owner=i<0?run.vehicle_model:traffic_models[i];
+        // Lance's car cannot change owners mid-read: the ambient load belongs
+        // to its traffic slot until the Infernus is installed.
+        if(i>=0 && run.story_step==12 && owner==run.lance_car && handling_id(owner)!=10)continue;
         if(!engine_hp[owner])continue;
         int x=i<0?run.x:traffic_hulls[i].x,y=i<0?run.y:traffic_hulls[i].y;
         int z=i<0?chassis_height-40:traffic_hulls[i].z;

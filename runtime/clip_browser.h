@@ -4,7 +4,16 @@ struct Clip { const char *package,*name; unsigned sector; unsigned short frames,
 static CdlFILE pose_file;
 static int pose_available,clip_open,clip_index,loaded_clip=-1,playing_since,clip_request;
 static uint32_t preview_buffer[(16*COUNT(pose_vertex)*6+2047)/2048*512];
-static struct Point preview_points[COUNT(pose_vertex)];
+struct StreetModel { const struct Point *points; const struct Face *faces; int np,nf; };
+#include "street_actors.h"
+// Player poses and deformed street actors are projected in separate draws.
+static union {
+    struct Point player[COUNT(pose_vertex)];
+    struct Point street[COUNT(sentinel_near_poses[0])];
+} actor_vertices;
+#define preview_points actor_vertices.player
+#define damaged_near actor_vertices.street
+static int last_actor=-1;
 
 static void clip_init(void){
     pose_available=CdSearchFile(&pose_file,"\\POSES.BIN;1")!=0;
@@ -36,10 +45,10 @@ static const struct Point *clip_pose(void){
     if(!clip_open || loaded_clip!=clip_index){
         static struct PackedPosePoint decoded[POSE_TRACKS];
         static int cached=-1;
-        unsigned block=foot_pose&~3;
+        unsigned block=pose_reference[foot_pose];
         const unsigned char *base=pose_data+pose_offsets[block];
         const struct PackedPosePoint *points=(const struct PackedPosePoint *)base;
-        if(foot_pose&3){
+        if(block!=(unsigned)foot_pose){
             if(cached!=foot_pose){
                 unsigned char *delta=(unsigned char *)decoded;
                 if(!inflate_arrival(delta,sizeof(decoded),pose_data+pose_offsets[foot_pose],
