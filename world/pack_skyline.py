@@ -217,30 +217,32 @@ for bottom in sorted(set(ys)):
     strip = records[bisect_left(ys, bottom):bisect_right(ys, bottom + width)]
     xs = sorted(record[0] for record in strip)
     capacity = max(capacity, max(bisect_right(xs, x + width) - i for i, x in enumerate(xs)))
-# Only promote a skyline to driving LOD for a complete street-side hotel.
+# Only promote a skyline to driving LOD for a complete street-side building.
 # Keep open roads, courtyards crossed by a road, and ground placements detailed.
 owners = {r[7] | r[9] << 7 for r in records}
-hotel_bounds = {}
+driving_bounds = {}
 for placement, view in zip(placement_ids, views):
     name, count = names[placement]
-    if (placement not in owners or count < 128 or not name.endswith("_dy")
-            or not name.startswith(("od_", "odn_", "xod_"))):
+    hotel = name.endswith("_dy") and name.startswith(("od_", "odn_", "xod_"))
+    studio = name in {"ci_astage", "ci_bstage", "ci_cstage", "ci_industrial1",
+                      "ci_mansion1", "ci_mansion2"}
+    if placement not in owners or count < 128 or not (hotel or studio):
         continue
     box = view["box"]
     if crossings.crosses(box):
         continue
     low = np.floor(box.min(axis=0)).astype(int)
     high = np.ceil(box.max(axis=0)).astype(int)
-    hotel_bounds[placement] = (low[0], low[1], high[0], high[1], low[2], high[2])
-assert len(hotel_bounds) <= 255
+    driving_bounds[placement] = (low[0], low[1], high[0], high[1], low[2], high[2])
+assert len(driving_bounds) <= 255
 with (out / "skyline.h").open("w") as f:
     print(f"enum {{ SKYLINE_RANGE={skyline_range}, VIS_CELL={visibility_cell}, SKYLINE_CAPACITY={capacity} }};", file=f)
-    print("static const unsigned char hotel_lod_index[]={0,",file=f)
-    for index, owner in enumerate(hotel_bounds, 1):
+    print("static const unsigned char driving_lod_index[]={0,",file=f)
+    for index, owner in enumerate(driving_bounds, 1):
         print(f"[{owner}]={index},",file=f)
     print("};",file=f)
-    print("static const struct {short x0,y0,x1,y1,base,roof;} hotel_lods[]={{0},",file=f)
-    for bounds in hotel_bounds.values():
+    print("static const struct {short x0,y0,x1,y1,base,roof;} driving_lods[]={{0},",file=f)
+    for bounds in driving_bounds.values():
         print("{"+",".join(map(str,bounds))+"},",file=f)
     print("};",file=f)
     print("static const struct Point ocean_hotels[][8]={",file=f)

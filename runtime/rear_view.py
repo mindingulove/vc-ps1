@@ -40,6 +40,8 @@ with (out/"rear_faces.h").open("w") as f:
         assert all(starts[k]<=v<end for face in faces[wheel_offsets[k]:wheel_offsets[k+1]] for v in face[:3])
     print("static const unsigned short wheel_face_offsets[]={"+",".join(map(str,wheel_offsets))+"};",file=f)
     write_groups(f,"all_car_groups",all_groups)
+from chase_lod import write_chase_lod
+write_chase_lod(out,points,faces,wheel_offsets)
 print(len(indices),"rear chase candidates of",len(faces))
 
 # Reindex resident geometry into small groups with conservative visibility bounds.

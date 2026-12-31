@@ -134,29 +134,29 @@ static void select_skyline_candidates(int x,int y){
 }
 static int building_detail_distance(int x0,int y0,int x1,int y1);
 static unsigned skyline_detail_replaced;
-static unsigned char previous_hotel_lod[COUNT(hotel_lods)];
+static unsigned char previous_driving_lod[COUNT(driving_lods)];
 
-static void select_driving_hotels(unsigned *slots){
+static void select_driving_lods(unsigned *slots){
     if(run.on_foot || !run.speed || heavy_frames<6)return;
     for(int i=0;i<BUILDING_SLOTS;i++){
         const struct BuildingPage *p=building_pages+i;
-        if(!p->valid || p->placement>=COUNT(hotel_lod_index))continue;
-        unsigned id=hotel_lod_index[p->placement];
+        if(!p->valid || p->placement>=COUNT(driving_lod_index))continue;
+        unsigned id=driving_lod_index[p->placement];
         if(!id || p->shoreline || p->foliage || p->cover_height!=32767)continue;
-        const typeof(hotel_lods[0]) *h=hotel_lods+id;
+        const typeof(driving_lods[0]) *h=driving_lods+id;
         // The skyline has walls only. Keep the original mesh from high views.
         if(eye_height>(h->base+10)*UNIT || eye_height>=(h->roof-2)*UNIT)continue;
-        int radius=previous_hotel_lod[id]?21:25;
+        int radius=previous_driving_lod[id]?15:19;
         if(building_detail_distance(h->x0,h->y0,h->x1,h->y1)>=radius*radius)
             slots[id]|=1u<<i;
     }
 }
 
 static void draw_skyline(unsigned missing){
-    unsigned hotel_slots[COUNT(hotel_lods)]={0};
+    unsigned driving_slots[COUNT(driving_lods)]={0};
     if(!missing){
-        select_driving_hotels(hotel_slots);
-        memset(previous_hotel_lod,0,sizeof(previous_hotel_lod));
+        select_driving_lods(driving_slots);
+        memset(previous_driving_lod,0,sizeof(previous_driving_lod));
         skyline_detail_replaced=suppressed_skyline_pages=0;
     }
     if(!missing && visible_bounds(-153*UNIT,838*UNIT,-11*UNIT,981*UNIT,320*UNIT)){
@@ -223,8 +223,8 @@ static void draw_skyline(unsigned missing){
            ((resident&8) && owner==(unsigned)landmarks[3].placement))continue;
         int close=abs(across)<=(b->width+32)*4096 && abs(along)<=(b->depth+32)*4096;
         if(missing && !close)continue;
-        unsigned hotel=owner<COUNT(hotel_lod_index)?hotel_lod_index[owner]:0;
-        if(close && !hotel_slots[hotel]){
+        unsigned hotel=owner<COUNT(driving_lod_index)?driving_lod_index[owner]:0;
+        if(close && !driving_slots[hotel]){
             unsigned loaded=0,parts=0,slots=0;
             if(owner==0x7fff)continue;
             for(unsigned slot=0;slot<BUILDING_SLOTS;slot++){
@@ -287,15 +287,15 @@ static void draw_skyline(unsigned missing){
             addPrim(depth_tag(bucket),q);
             occupied|=1u<<((bucket-FIRST_BUCKET)/4);
         }
-        if(hotel_slots[hotel] && used>before){
-            skyline_detail_replaced|=hotel_slots[hotel];
-            previous_hotel_lod[hotel]=1;
+        if(driving_slots[hotel] && used>before){
+            skyline_detail_replaced|=driving_slots[hotel];
+            previous_driving_lod[hotel]=1;
         }
     }
     // A truncated pass might have emitted only one wing of a hotel.
     if(!missing && used+2>=limit){
         skyline_detail_replaced=0;
-        memset(previous_hotel_lod,0,sizeof(previous_hotel_lod));
+        memset(previous_driving_lod,0,sizeof(previous_driving_lod));
     }
     packet_limit=saved_limit;
     for(unsigned j=0;occupied;j++,occupied>>=1){
@@ -460,6 +460,10 @@ static void draw_buildings(void){
         draw_mask[0]&=~(1u<<farthest);draw_mask[1]|=1u<<farthest;
         p->full_view=0;dense_faces-=p->mesh.faces_n;dense_pages--;detail_cost[farthest]=0;
     }
+    // The host can sample between the skyline and detail passes. Publish
+    // the selection from this pass together with its actual overlap.
+    run.skyline_slots=skyline_detail_replaced;
+    run.duplicate_building_slots=skyline_detail_replaced&(draw_mask[0]|draw_mask[1]);
     run.near_building_slots=draw_mask[0];
     run.far_building_slots=draw_mask[1];
     unsigned missing=0;
@@ -484,9 +488,10 @@ static void draw_buildings(void){
             if(model){
                 configure_view(&m);
                 project(p->lod.points,screen,p->lod.points_n);
-                if(projected_depth_safe(screen,p->lod.points_n,NEAR_PLANE))
+                if(projected_depth_safe(screen,p->lod.points_n,NEAR_PLANE)){
+                    classify_world_points(0,p->lod.points_n);
                     draw_far_world(&p->lod,0,p->lod.faces_n,0,0);
-                else draw_mesh_faces(&p->lod,0,0,0,p->lod.faces_n,0);
+                }else draw_mesh_faces(&p->lod,0,0,0,p->lod.faces_n,0);
             }else if(proxy)draw_box_view(p->proxy,&m,56);
             else if(p->leaves_only && p->mesh.faces_n<=128){
                 configure_view(&m);rigid_actor=1;render_mesh(&p->mesh,0);rigid_actor=0;

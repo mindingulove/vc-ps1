@@ -198,7 +198,7 @@ uv run --script runtime/check_transmission.py
 
 Run `sh runtime/verify.sh moving-fps` to hold throttle through the hotel route. It measures rendered frames from local Y 140 m to 320 m, reports frame times with and without a city cell load completion, and fails below 23 FPS (43.5 ms per frame). A CD read may still be in progress across several frames.
 
-When driving under load, the renderer can show a coarser skyline facade for an Ocean Drive hotel once both the car and the camera are at least 25 m from its footprint. The detailed facade returns within 21 m. The importer excludes footprints crossed by roads, and high camera views keep the detailed mesh so roofs remain visible.
+When driving under load, the renderer can show a coarser skyline facade for selected Ocean Drive hotels and film studio buildings once both the car and the camera are at least 19 m from its footprint. The detailed facade returns within 15 m. The importer excludes footprints crossed by roads, and high camera views keep the detailed mesh so roofs remain visible. The moving rear chase view also uses a medium-detail version of the undamaged starting car. Wheel animation stays live, and a close camera or damage restores the full mesh.
 
 The retail PS1 has 2 MiB of main RAM, 1 KiB of CPU scratchpad and 1 MiB of VRAM. The renderer keeps temporary visibility masks in scratchpad and GPU command packets in DMA-accessible main RAM. The skyline packer sizes the candidate list from the densest square of placements in the imported map. [PS1 memory map](https://psx-spx.consoledev.net/memorymap/)
 

@@ -34,10 +34,17 @@ for lib in psxpress psxgpu psxgte psxcd psxspu psxetc psxapi c; do
     file="lib${lib}_exe_nogprel.a"
     "$llvm/llvm-objcopy" --strip-debug "$sdk/lib/libpsn00b/release/$file" "$out/libs/$file"
 done
-# The R3000A observes the old register when a branch-delay-slot load is
-# consumed by the following instruction. Keep Clang from scheduling such loads.
-# SDK startup sets $gp, allowing short loads for frequently used small globals.
-"$llvm/clang" --target=mipsel-none-elf -march=mips1 -mabi=32 -mno-abicalls -fno-pic -msoft-float -mno-check-zero-division -G128 -ffunction-sections -fdata-sections -ffreestanding -Os -mllvm -inline-threshold=12 -mllvm -disable-mips-delay-filler -I"$sdk/include/libpsn00b" -I"$out" -c runtime/main.c -o "$out/main.o"
+# SDK startup sets $gp for short loads of small globals. Keep useful branch
+# delay slots while guarding MIPS-I loads on every outgoing edge.
+compile_runtime() {
+    "$llvm/clang" --target=mipsel-none-elf -march=mips1 -mabi=32 -mno-abicalls -fno-pic -msoft-float -mno-check-zero-division -G128 -ffunction-sections -fdata-sections -ffreestanding -Os -mllvm -inline-threshold=12 -I"$sdk/include/libpsn00b" -I"$out" "$@"
+}
+compile_runtime -S runtime/main.c -o "$out/main.s"
+if python3 runtime/guard_load_delays.py "$out/main.s" "$out/main-safe.s"; then
+    "$llvm/clang" --target=mipsel-none-elf -march=mips1 -msoft-float -mno-abicalls -c "$out/main-safe.s" -o "$out/main.o"
+else
+    compile_runtime -mllvm -disable-mips-delay-filler -c runtime/main.c -o "$out/main.o"
+fi
 "$llvm/clang" --target=mipsel-none-elf -march=mips1 -msoft-float -mno-abicalls -c runtime/project.S -o "$out/project.o"
 ld.lld --gc-sections -m elf32ltsmip -T "$sdk/lib/libpsn00b/ldscripts/exe.ld" -u _start -Map="$out/ocean.map" "$out/main.o" "$out/project.o" -L"$out/libs" --start-group -lpsxpress_exe_nogprel -lpsxgpu_exe_nogprel -lpsxgte_exe_nogprel -lpsxcd_exe_nogprel -lpsxspu_exe_nogprel -lpsxetc_exe_nogprel -lpsxapi_exe_nogprel -lc_exe_nogprel --end-group -o "$out/ocean.elf"
 "$llvm/llvm-objcopy" -O binary "$out/ocean.elf" "$out/ocean.raw"

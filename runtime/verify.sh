@@ -13,7 +13,6 @@ replay() {
 }
 export VC_RACE_POINT=$(symbol race_point) VC_RACE_INDEX=$(symbol race_index) VC_RACE_GATES=$(symbol race_points)
 export VC_CLOCK=$(symbol minute_of_day) VC_PACKET_LIMIT=$(symbol packet_limit)
-export VC_HOTEL_LOD=$(symbol skyline_detail_replaced)
 export VC_MOVIE_QUEUE=$(symbol movie_queue)
 export VC_ENGINE=$(symbol engine_hp)
 export VC_MOTOR_VOICES=$(symbol motor_voice.playing)

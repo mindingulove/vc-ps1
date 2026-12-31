@@ -2637,14 +2637,12 @@ int main(int argc,char **argv){
             if(remote_frame && state.frames>remote_frame){
                 int elapsed=state.vblanks-previous;
                 int loaded=state.city_loads!=previous_loads;
-                const char *hotel_lod=getenv("VC_HOTEL_LOD");
-                if(!strcmp(variant,"city-drive") && hotel_lod && *hotel_lod){
-                    unsigned slots=*(unsigned *)(ram+(strtoul(hotel_lod,NULL,16)&0x1fffff));
-                    if(slots & (state.near_building_slots | state.far_building_slots)){
+                if(!strcmp(variant,"city-drive")){
+                    if(state.duplicate_building_slots){
                         puts("Hotel skyline and streamed mesh both selected");
                         return 1;
                     }
-                    if(slots)hotel_lod_frames++;
+                    if(state.skyline_slots)hotel_lod_frames++;
                 }
                 timed_frames[loaded]++;
                 timed_vblanks[loaded]+=elapsed;
@@ -2658,7 +2656,7 @@ int main(int argc,char **argv){
                 double fps=remote_frame && state.vblanks>remote_blanks ? (state.frames-remote_frame)*av.timing.fps/(state.vblanks-remote_blanks) : 0;
                 printf("Continuous drive from hotel to (%.2f,%.2f), %d loads, path travel %d/%d, %.2f FPS, max %d VBlanks\n",x,y,state.city_loads,state.path_distance[0],state.path_distance[1],fps,peak);
                 printf("Wheels in contact at route end: %d\n",state.grounded);
-                if(!strcmp(variant,"city-drive") && getenv("VC_HOTEL_LOD")){
+                if(!strcmp(variant,"city-drive")){
                     printf("Hotel skyline handoff active on %d timed frames\n",hotel_lod_frames);
                     if(!hotel_lod_frames)return 1;
                 }

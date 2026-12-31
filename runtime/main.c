@@ -58,6 +58,7 @@ struct PixelBatch {unsigned short sector,count,first,uploads;};
 #include "player_packed.h"
 struct FaceGroup {short nx,ny,nz;unsigned short start,count;int min_plane;};
 #include "rear_faces.h"
+#include "chase_lod.h"
 #include "resident_batches.h"
 static const struct Mesh hero={car_points,car_faces,COUNT(car_points),COUNT(car_faces)};
 // GTE IR1/IR2 are signed 16-bit camera coordinates; MAC3 keeps full depth.
@@ -652,14 +653,6 @@ static inline __attribute__((always_inline)) int outside_view(const struct Scree
     return (pa&pb&pc&0x08000800u)!=0;
 }
 
-// Inside this rectangle, all three pairwise GPU spans fit even if some
-// vertices are just off screen. The per-edge clipper handles the rest.
-static inline __attribute__((always_inline)) unsigned outside_gpu_guard(const struct Screen *v){
-    uint32_t xy;
-    __builtin_memcpy(&xy,v,4);
-    return (((xy & 0x07ff07ffu)+0x00800100u) & 0x06000400u);
-}
-
 // Exact unsigned division by twelve for three positive projected depths.
 static inline __attribute__((always_inline)) int face_bucket(unsigned depth_sum){
     return ((uint64_t)depth_sum*0xaaaaaaabu)>>35;
@@ -1067,7 +1060,7 @@ static inline __attribute__((always_inline)) void draw_rigid_faces(const struct 
             else if(f->shade&128)bucket=bound(bucket-3,0,BUCKETS-1);
         }else if(detailed_car && (f->shade&128))bucket=bound(bucket-14,0,BUCKETS-1);
         struct Packet *packet=packets+used++;
-        if(m==&hero && cabin_lining(f))bucket=far_edge_bucket(a,b,c);
+        if(m->points==car_points && cabin_lining(f))bucket=far_edge_bucket(a,b,c);
         if(f->tex==253){
             POLY_F3 *p=(POLY_F3*)&packet->triangle;setPolyF3(p);
             if(detailed_car==2 && f->uv[4]==231)setSemiTrans(p,1);
@@ -1352,6 +1345,14 @@ static int draw_cached_body(int chase){
 static void render_mesh(const struct Mesh *mesh,int ground) {
     int chase=abs(run.body_roll)<24 && mesh->points==car_points && !run.dented && !run.on_foot && !view_s && view_c==4096 &&
               resolved_distance>=320 && abs(roll_q12)<384 && abs(pitch_q12)<384;
+    if(mesh==&hero && rolling.layout==wheels && rolling.player && !run.on_foot && !run.dented &&
+       heavy_frames>=6 && abs(run.speed)>=12 && view_c>3784 && resolved_distance>=320 &&
+       !crash_damage[rolling.owner].missing && car_bounds_safe()){
+        static const struct Mesh medium={car_points,chase_lod_faces,COUNT(car_points),COUNT(chase_lod_faces)};
+        project_wheels(body_points,project_batch);
+        draw_rigid_faces(&medium,0,medium.faces_n,1,0,0);
+        return;
+    }
     if(mesh==&hero && rolling.layout==wheels && draw_cached_body(chase))return;
     int face_count=chase?(int)COUNT(rear_faces):mesh->faces_n;
     int north=(uintptr_t)mesh>=(uintptr_t)north_meshes && (uintptr_t)mesh<(uintptr_t)(north_meshes+COUNT(north_meshes));
@@ -1423,6 +1424,23 @@ static void update_view_planes(void){
     }
 }
 
+// Store clip tests once per projected vertex. Adjacent street triangles
+// share the four viewport bits and the two GPU span guard bits.
+enum { CLIP_EDGES=0x33, CLIP_GPU_SPAN=0x40 };
+static unsigned char world_clip[COUNT(screen)];
+static void classify_world_points(unsigned first,unsigned end){
+    for(unsigned i=first;i<end;i++){
+        uint32_t xy;
+        __builtin_memcpy(&xy,screen+i,4);
+        uint32_t packed=xy&0x07ff07ffu;
+        uint32_t edges=(packed^0x04000400u)+0x031002c0u;
+        uint32_t guard=(packed+0x00800100u)&0x06000400u;
+        uint32_t outside=(xy&0x80008000u)|(edges&0x08000800u);
+        world_clip[i]=(unsigned char)((outside>>11)|(outside>>26)|
+                                      (guard?CLIP_GPU_SPAN:0));
+    }
+}
+
 // Distant street faces use a single material and need no affine subdivision.
 // Keep exceptional projected spans on the clipping path for the PS1 GPU.
 static void draw_far_world(const struct Mesh *mesh,int first,int end,int lod,int batched){
@@ -1433,7 +1451,26 @@ static void draw_far_world(const struct Mesh *mesh,int first,int end,int lod,int
         unsigned ia=f->ids[0],ib=f->ids[1],ic=f->ids[2];
         if(lod){ia=mesh->points[ia].pad;ib=mesh->points[ib].pad;ic=mesh->points[ic].pad;}
         const struct Screen *a=screen+ia,*b=screen+ib,*c=screen+ic;
-        if(outside_view(a,b,c))continue;
+        uint32_t ca=world_clip[ia],cb=world_clip[ib],cc=world_clip[ic];
+        if(ca&cb&cc&CLIP_EDGES)continue;
+        // Most streamed street faces are asphalt, verge or a plain wall.
+        // Their ordering is independent of bridges and vehicle support.
+        unsigned guard=(ca|cb|cc)&CLIP_GPU_SPAN;
+        if(!guard && building_floor_z==-32768 &&
+           (f->tex==252 || f->tex==59 || (f->tex==251 && !(f->shade&0x70)))){
+            int z=face_bucket(a->depth+b->depth+c->depth);
+            if(z>=BUCKETS/2 || !screen_area(a,b,c))continue;
+            int bucket=z;
+            const struct RigidStyle *style;
+            if(f->tex==251)style=&wall_styles[city_tex_slot][f->shade&15];
+            else{
+                style=&road_styles[f->shade&127];
+                bucket=f->tex==252?far_edge_bucket(a,b,c):
+                    coastal_bucket(z)+((f->shade&128)?BUCKETS/2:0);
+            }
+            textured_face(packets+used++,bucket,a,b,c,f,*style,light,0,0);
+            continue;
+        }
         bridge_support_behind_deck=view_above_support(f,mesh->points,ia,ib,ic);
         unsigned depth_sum=a->depth+b->depth+c->depth;
         // Both detail paths use the same 32 m cutoff on average vertex depth.
@@ -1446,7 +1483,7 @@ static void draw_far_world(const struct Mesh *mesh,int first,int end,int lod,int
         int area=screen_area(a,b,c);
         if(!area || (area>0 && material_single_sided(f)))continue;
         int floor=building_floor_z!= -32768 && below_car(mesh->points+ia,mesh->points+ib,mesh->points+ic);
-        if((outside_gpu_guard(a)|outside_gpu_guard(b)|outside_gpu_guard(c)) &&
+        if(guard &&
            (abs(a->x-b->x)>1023 || abs(a->x-c->x)>1023 || abs(b->x-c->x)>1023 ||
             abs(a->y-b->y)>511 || abs(a->y-c->y)>511 || abs(b->y-c->y)>511 ||
             abs(a->x)>=1023 || abs(b->x)>=1023 || abs(c->x)>=1023 ||
@@ -1525,7 +1562,7 @@ static void render_world_mesh(const struct Mesh *m,const MATRIX *view,const stru
     }
     unsigned char *visible=RENDER_SCRATCH->group_visible;
     unsigned char *use_lod=RENDER_SCRATCH->group_lod;
-    int first=m->points_n,last=-1,batched=1;
+    int first=m->points_n,last=-1,batched=1,has_far=0;
     int driving=!run.on_foot && (lower_detail || abs(run.speed)>=8);
     int range=(terrain?(heavy_frames>=6?8:lower_detail?12:48):(lower_detail?8:14))*UNIT;
     int x=terrain?cam_x-terrain->x*4096:building?cam_x-building->ref.ox*64:0;
@@ -1565,7 +1602,7 @@ static void render_world_mesh(const struct Mesh *m,const MATRIX *view,const stru
         }
         int min_z=view->t[2];
         for(int k=0;k<3;k++)min_z+=(view->m[2][k]*b->axis[k][view->m[2][k]<0])>>12;
-        if(min_z>far_depth)use_lod[g]|=2;
+        if(min_z>far_depth && count){use_lod[g]|=2;has_far=1;}
         visible[g]=count;
         if(!count)continue;
         // RTPT returns screen positions and unsigned depth for three vertices.
@@ -1577,6 +1614,7 @@ static void render_world_mesh(const struct Mesh *m,const MATRIX *view,const stru
     if(last<first)return;
     if(batched)project_batch(m->points+first,screen+first,last-first+1);
     else project(m->points+first,screen+first,last-first+1);
+    if(has_far)classify_world_points(first,last+1);
     for(int g=first_group;g<groups;){
         if(!visible[g]){g++;continue;}
         int start=g++;
