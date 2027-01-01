@@ -145,15 +145,35 @@ for placement, view in zip(placement_ids, views):
         if corner_parts:
             store_corner_parts(atlas_sprite)
             continue
+        # A facade pixel covers several metres on a tall building. A single
+        # terrace rail in that pixel must not extrude the podium up to the
+        # next whole band. Fit the transition to the placed vertex heights.
+        first, end = crossings.offsets[placement:placement+2]
+        vertices = crossings.mesh["points"][first:end].reshape(-1,3)
+        xy = vertices[:,:2] - box[0,:2]
+        local = [xy @ axis[:2] * (32 / extent**2) for axis, extent in zip(axes, (width, depth))]
+        levels = {edge: round(center[2]+height*(32-edge)/32) for band in bands for edge in band[:2]}
+        for upper, lower in zip(bands, bands[1:]):
+            _, edge, (v, u) = upper
+            lower_v, lower_u = lower[2]
+            if (edge != lower[0] or lower_u[0] > u[0] or lower_u[1] < u[1]
+                    or lower_v[0] > v[0] or lower_v[1] < v[1]):
+                continue
+            outside = ((local[0] < u[0]-.05) | (local[0] > u[1]+.05) |
+                       (local[1] < v[0]-.05) | (local[1] > v[1]+.05))
+            z = vertices[outside, 2]
+            z = z[(z > levels[lower[1]]) & (z <= levels[edge])]
+            if len(z):
+                levels[edge] = math.ceil(float(z.max()))
         for top, bottom, (v, u) in bands:
             pos = box[0] + axes[0]*(sum(u)/64) + axes[1]*(sum(v)/64)
-            base = round(center[2] + height*(32-bottom)/32)
-            roof = round(center[2] + height*(32-top)/32)
+            base, roof = levels[bottom], levels[top]
             sprite = 0x4000 | len(regions)
             regions.append((atlas_sprite,v[0]//4,(v[1]-1)//4,u[0]//4,(u[1]-1)//4,top//4,(bottom-1)//4))
             records.append((round(pos[0]), round(pos[1]), base, sprite,
                             max(1,round(width*(u[1]-u[0])/64)),
-                            max(1,round(depth*(v[1]-v[0])/64)), roof-base, owner&127, angle, owner>>7))
+                            max(1,round(depth*(v[1]-v[0])/64)), roof-base, owner&127, angle, owner>>7,
+                            corner_clearance(view["rgba"][4], width, depth)))
         continue
     # Repeated placements of the same model share its facade art. The
     # local box axes can exchange places after rotation in world space.

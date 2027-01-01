@@ -56,6 +56,25 @@ with (out / "ground-view.raw").open("wb") as dest:
 with (out / "ground-view.h").open("w") as h:
     print(f"enum {{ GROUND_COLS={cols}, GROUND_CITY_TILES={cols*rows} }};",file=h)
 
+# The 64 m overview grid follows road grade. Preserve the raised bank at
+# the west end of the northern boulevard until its detailed cells stream in.
+bank = mesh["xyz"][np.isin(refs["image"], list(grass))]
+bank = bank[(bank[:,:,0].min(1) < 12) & (bank[:,:,0].max(1) > -66) &
+            (bank[:,:,1].min(1) < 2596) & (bank[:,:,1].max(1) > 2514)]
+origin = np.array([-24, 2556, 0])
+vertices, faces = np.unique(np.rint((bank-origin)*64).astype(int).reshape(-1,3),
+                            axis=0, return_inverse=True)
+assert len(vertices) < 256 and (abs(vertices) <= 32767).all()
+with (out / "ground-view.h").open("a") as h:
+    print("static const struct Point north_bank_points[]={", file=h)
+    for x, y, z in vertices:
+        print(f"{{{x},{y},{z},0}},", file=h)
+    print("};\nstatic const unsigned char north_bank_faces[][3]={", file=h)
+    for a, b, c in faces.reshape(-1,3):
+        print(f"{{{a},{b},{c}}},", file=h)
+    print("};", file=h)
+    print("static const unsigned char north_bank_color[]={%d,%d,%d};" % grass_color, file=h)
+
 with (out / "leaf-textures.raw").open("wb") as dest:
     for name in LEAF_IMAGES:
         rgba = Image.open(world/"textures/generic"/(name+".png")).convert("RGBA").resize((64,64),Image.Resampling.LANCZOS)

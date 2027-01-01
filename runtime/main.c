@@ -62,8 +62,8 @@ struct FaceGroup {short nx,ny,nz;unsigned short start,count;int min_plane;};
 #include "resident_batches.h"
 static const struct Mesh hero={car_points,car_faces,COUNT(car_points),COUNT(car_faces)};
 // GTE IR1/IR2 are signed 16-bit camera coordinates; MAC3 keeps full depth.
-struct Screen { short x,y; int depth;short vx,vy; };
-_Static_assert(sizeof(struct Screen)==12,"GTE projection output stride");
+struct Screen { short x,y; int depth;short vx,vy; unsigned clip; };
+_Static_assert(sizeof(struct Screen)==16,"GTE projection output stride");
 struct Packet { DR_TWIN window; POLY_FT3 triangle; };
 #include "game_state.h"
 volatile struct State run;
@@ -122,14 +122,8 @@ _Static_assert(__builtin_offsetof(struct Packet,triangle)==__builtin_offsetof(st
 
 static DRAWENV draw[2];
 static DISPENV display[2];
-// World projection finishes before the first HUD glyph is built. begin_scene
-// waits for the prior GPU list before either use of this frame workspace.
-static union {
-    unsigned char glyphs[4096];
-    unsigned char clip[COUNT(screen)];
-} frame_workspace __attribute__((aligned(4)));
-#define hud_packets frame_workspace.glyphs
-#define world_clip frame_workspace.clip
+// begin_scene waits for the previous HUD packets before reusing this buffer.
+static unsigned char hud_packets[4096] __attribute__((aligned(4)));
 static DR_TWIN hud_window;
 static int support_floor_face,support_ceiling,support_depth,vehicle_floor_bucket;
 static int terrain_floor_x,terrain_floor_y,testing_terrain_floor;
@@ -714,6 +708,13 @@ static inline int coastal_bucket(int z){
 }
 
 #include "construction_lod.h"
+// A verge can extend under a sidewalk and still be the visible canal bank.
+// Keep it behind local pavement while retaining depth against structures
+// farther down the bank.
+static inline int verge_bucket(int z,int backed){
+    int bucket=coastal_bucket(z);
+    return backed?bound(bucket+96,1,BUCKETS/2-1):bucket;
+}
 static int building_above_cover;
 static int clipped_sky_bucket,shop_depth_bias;
 static struct RigidStyle clipped_sky_style;
@@ -840,7 +841,7 @@ static __attribute__((noinline)) void emit_triangle(const struct Screen *a,const
     if(f->tex>=120 && f->tex<124)bucket=BUCKETS-181+bound(bucket>>6,0,95);
     if(f->tex==55)bucket=BUCKETS-210+bound(bucket/32,0,24);
     if(f->tex==51 || f->tex==59 || (ground && f->tex==NORTH_GRASS))
-        bucket=coastal_bucket(z)+((f->tex==59 && (f->shade&128))?BUCKETS/2:0);
+        bucket=verge_bucket(z,f->tex==59 && (f->shade&128));
     if(f->tex==57 || (f->tex==251 && (f->shade&16)) || (f->tex==253 && f->shade==126))
         bucket=BUCKETS-700+bound((z)>>3,0,170);
     if((f->tex==250 || f->tex==253) && f->shade==127)bucket=BUCKETS-300;
@@ -951,12 +952,12 @@ static __attribute__((noinline)) void emit_triangle(const struct Screen *a,const
 struct RasterCorner {int x,y,z,u,v;};
 // Clip outside the viewport so fixed-point intersections still cover the last raster row.
 enum { CLIP_MARGIN=8 };
-static int viewport_distance(struct RasterCorner p,int side){
+static inline int viewport_distance(const struct RasterCorner *p,int side){
     switch(side){
-        case 0:return 170*p.x+(160+CLIP_MARGIN)*p.z;
-        case 1:return (160+CLIP_MARGIN)*p.z-170*p.x;
-        case 2:return 170*p.y+(110+CLIP_MARGIN)*p.z;
-        default:return (130+CLIP_MARGIN)*p.z-170*p.y;
+        case 0:return 170*p->x+(160+CLIP_MARGIN)*p->z;
+        case 1:return (160+CLIP_MARGIN)*p->z-170*p->x;
+        case 2:return 170*p->y+(110+CLIP_MARGIN)*p->z;
+        default:return (130+CLIP_MARGIN)*p->z-170*p->y;
     }
 }
 static void clip_large(const struct Screen *a,const struct Screen *b,const struct Screen *c,
@@ -968,24 +969,29 @@ static void clip_large(const struct Screen *a,const struct Screen *b,const struc
         poly[0][i]=(struct RasterCorner){p->vx,p->vy,p->depth,uv[2*i],uv[2*i+1]};
     }
     for(int side=0;side<4 && count;side++){
-        int n=0;struct RasterCorner prev=poly[src][count-1];
-        int d=viewport_distance(prev,side);
+        int distances[8],outside=0;
         for(int i=0;i<count;i++){
-            struct RasterCorner cur=poly[src][i];int e=viewport_distance(cur,side);
+            distances[i]=viewport_distance(&poly[src][i],side);
+            outside+=distances[i]<0;
+        }
+        if(!outside)continue;
+        if(outside==count)return;
+        int n=0,previous=count-1;
+        for(int i=0;i<count;i++){
+            int d=distances[previous],e=distances[i];
             if((d<0 && e>0) || (d>0 && e<0)){
-                // Canonical endpoint order gives adjoining faces the same
-                // rounded viewport intersection in either winding.
-                struct RasterCorner inside=d>0?prev:cur,outside=d>0?cur:prev;
+                const struct RasterCorner *inside=&poly[src][d>0?previous:i];
+                const struct RasterCorner *out=&poly[src][d>0?i:previous];
                 unsigned start=d>0?d:e,span=start+(d<0?-d:-e);
                 while(span>0xfffffu){start>>=1;span>>=1;}
                 int t=(start<<12)/span;
                 poly[1-src][n++]=(struct RasterCorner){
-                    inside.x+((outside.x-inside.x)*t>>12),inside.y+((outside.y-inside.y)*t>>12),
-                    inside.z+((outside.z-inside.z)*t>>12),inside.u+((outside.u-inside.u)*t>>12),
-                    inside.v+((outside.v-inside.v)*t>>12)};
+                    inside->x+((out->x-inside->x)*t>>12),inside->y+((out->y-inside->y)*t>>12),
+                    inside->z+((out->z-inside->z)*t>>12),inside->u+((out->u-inside->u)*t>>12),
+                    inside->v+((out->v-inside->v)*t>>12)};
             }
-            if(e>=0)poly[1-src][n++]=cur;
-            prev=cur;d=e;
+            if(e>=0)poly[1-src][n++]=poly[src][i];
+            previous=i;
         }
         count=n;src=1-src;
     }
@@ -1084,7 +1090,7 @@ static inline int screen_area(const struct Screen *a,const struct Screen *b,cons
         : "=r"(area) : "r"(a),"r"(b),"r"(c),"m"(*a),"m"(*b),"m"(*c) : "$8");
     return area;
 }
-static inline __attribute__((always_inline)) void draw_rigid_faces(const struct Mesh *m,const unsigned short *indices,int count,int sided,int ground,int detailed_car){
+static __attribute__((noinline)) void draw_rigid_faces(const struct Mesh *m,const unsigned short *indices,int count,int sided,int ground,int detailed_car){
     int light=street_shade;
     for(int i=0;i<count && used<packet_limit;i++){
         const struct Face *f=m->faces+(indices?indices[i]:i);
@@ -1145,6 +1151,8 @@ struct RenderScratch {
     };
     unsigned char group_visible[MAX_CULL_GROUPS];
     unsigned char group_lod[MAX_CULL_GROUPS];
+    unsigned char clip_bins[256];
+    unsigned char transform_blocks[(COUNT(screen)+31)/32];
 };
 _Static_assert(sizeof(struct RenderScratch)<=1024,"PS1 scratchpad capacity");
 #define RENDER_SCRATCH ((struct RenderScratch *)0x1f800000u)
@@ -1498,14 +1506,19 @@ static void update_view_planes(void){
 // share the four viewport bits and the two GPU span guard bits.
 enum { CLIP_EDGES=0x33, CLIP_GPU_SPAN=0x40 };
 
+static const unsigned char clip_bins[256]={
+    [20 ... 47]=1,[48 ... 63]=65,[64 ... 111]=80,[112 ... 127]=16,
+    [128+15 ... 128+23]=2,[128+24 ... 128+63]=66,[128+64 ... 128+119]=96,[128+120 ... 255]=32
+};
+extern void project_classified(const struct Point*,struct Screen*,int,const unsigned char*);
+extern void project_batch_classified(const struct Point*,struct Screen*,int,const unsigned char*);
+
 static void classify_world_points(unsigned first,unsigned end){
     // The viewport edges and conservative hardware span limits are all
     // multiples of 16 pixels. Quantized signed GTE coordinates index 128 bins.
-    static const unsigned char xflags[128]={[20 ... 47]=1,[48 ... 63]=65,[64 ... 111]=80,[112 ... 127]=16};
-    static const unsigned char yflags[128]={[15 ... 23]=2,[24 ... 63]=66,[64 ... 119]=96,[120 ... 127]=32};
     for(unsigned i=first;i<end;i++){
         uint32_t xy;__builtin_memcpy(&xy,screen+i,4);
-        world_clip[i]=xflags[(xy>>4)&127]|yflags[(xy>>20)&127];
+        screen[i].clip=RENDER_SCRATCH->clip_bins[(xy>>4)&127]|RENDER_SCRATCH->clip_bins[128+((xy>>20)&127)];
     }
 }
 
@@ -1519,7 +1532,7 @@ static void draw_far_world(const struct Mesh *mesh,int first,int end,int lod,int
         unsigned ia=f->ids[0],ib=f->ids[1],ic=f->ids[2];
         if(lod){ia=mesh->points[ia].pad;ib=mesh->points[ib].pad;ic=mesh->points[ic].pad;}
         const struct Screen *a=screen+ia,*b=screen+ib,*c=screen+ic;
-        uint32_t ca=world_clip[ia],cb=world_clip[ib],cc=world_clip[ic];
+        uint32_t ca=a->clip,cb=b->clip,cc=c->clip;
         if(ca&cb&cc&CLIP_EDGES)continue;
         // Most streamed street faces are asphalt, verge or a plain wall.
         // Their ordering is independent of bridges and vehicle support.
@@ -1549,7 +1562,7 @@ static void draw_far_world(const struct Mesh *mesh,int first,int end,int lod,int
             else{
                 style=&road_styles[f->shade&127];
                 bucket=f->tex==252?far_edge_bucket(a,b,c):
-                    coastal_bucket(z)+((f->shade&128)?BUCKETS/2:0);
+                    verge_bucket(z,f->shade&128);
             }
             textured_face(packets+used++,bucket,a,b,c,f,*style,light,0,0);
             continue;
@@ -1605,7 +1618,7 @@ static void draw_far_world(const struct Mesh *mesh,int first,int end,int lod,int
             if(tex==252)bucket=far_edge_bucket(a,b,c);
             if(tex==54)bucket=bound(bucket+(near_bridge_deck?2:40),1,BUCKETS/2-1);
             if(tex==58 && bridge_support_behind_deck)bucket=BUCKETS/2+(z>>3);
-            if(tex==59)bucket=coastal_bucket(z)+((shade&128)?BUCKETS/2:0);
+            if(tex==59)bucket=verge_bucket(z,shade&128);
         }else if(tex==251){
             style=wall_styles[city_tex_slot][shade&15];
             if((shade&64) && bridge_support_behind_deck)bucket=BUCKETS/2+(z>>3);
@@ -1645,7 +1658,9 @@ static void render_world_mesh(const struct Mesh *m,const MATRIX *view,const stru
     }
     unsigned char *visible=RENDER_SCRATCH->group_visible;
     unsigned char *use_lod=RENDER_SCRATCH->group_lod;
-    int first=m->points_n,last=-1,batched=1,has_far=0;
+    unsigned char *blocks=RENDER_SCRATCH->transform_blocks;
+    memset(blocks,0,(m->points_n+31)/32);
+    int first=m->points_n,last=-1;
     int driving=!run.on_foot && (lower_detail || abs(run.speed)>=8);
     int range=(terrain?((heavy_frames>=6 || (!run.on_foot && abs(run.speed)>=12))?8:lower_detail?12:48):(lower_detail?8:14))*UNIT;
     int x=terrain?cam_x-terrain->x*4096:building?cam_x-building->ref.ox*64:0;
@@ -1690,26 +1705,39 @@ static void render_world_mesh(const struct Mesh *m,const MATRIX *view,const stru
         }
         int min_z=view->t[2];
         for(int k=0;k<3;k++)min_z+=(view->m[2][k]*b->axis[k][view->m[2][k]<0])>>12;
-        if(min_z>far_depth && count){use_lod[g]|=2;has_far=1;}
+        if(min_z>far_depth && count)use_lod[g]|=2;
         visible[g]=count;
         if(!count)continue;
         // RTPT returns screen positions and unsigned depth for three vertices.
         // Near clipping and facade plane sorting also require camera-space XY.
-        if(min_z<=fine_depth)batched=0;
+        int mode=1;
+        if(min_z<=fine_depth)mode|=2;
+        else use_lod[g]|=4;
+        if(use_lod[g]&2)mode|=4;
+        for(unsigned block=b->first/32;block<=b->last/32;block++)blocks[block]|=mode;
         if(b->first<first)first=b->first;
         if(b->last>last)last=b->last;
     }
     if(last<first)return;
-    if(batched)project_batch(m->points+first,screen+first,last-first+1);
-    else project(m->points+first,screen+first,last-first+1);
-    if(has_far)classify_world_points(first,last+1);
+    for(int at=first;at<=last;){
+        unsigned mode=blocks[at/32];
+        int end=(at|31)+1;
+        while(end<=last && blocks[end/32]==mode)end+=32;
+        if(end>last)end=last+1;
+        if(mode&4){
+            if(mode&2)project_classified(m->points+at,screen+at,end-at,RENDER_SCRATCH->clip_bins);
+            else project_batch_classified(m->points+at,screen+at,end-at,RENDER_SCRATCH->clip_bins);
+        }else if(mode&2)project(m->points+at,screen+at,end-at);
+        else if(mode)project_batch(m->points+at,screen+at,end-at);
+        at=end;
+    }
     for(int g=first_group;g<groups;){
         if(!visible[g]){g++;continue;}
         int start=g++;
         while(g<groups && use_lod[start]==use_lod[g] && visible[g-1]==FACES_PER_GROUP && visible[g])g++;
         int end=(g-1)*FACES_PER_GROUP+visible[g-1];
-        if(use_lod[start]&2)draw_far_world(m,start*FACES_PER_GROUP,end,use_lod[start]&1,batched);
-        else draw_mesh_faces(m,0,0,start*FACES_PER_GROUP,end,use_lod[start]);
+        if(use_lod[start]&2)draw_far_world(m,start*FACES_PER_GROUP,end,use_lod[start]&1,use_lod[start]&4);
+        else draw_mesh_faces(m,0,0,start*FACES_PER_GROUP,end,use_lod[start]&1);
     }
 }
 
@@ -1740,59 +1768,69 @@ static void draw_water(void){
 #include "land_rows.h"
 static void distant_land(int px,int py){
     enum {SIDE=7};
-    struct Point verts[SIDE*SIDE];struct Screen projected[SIDE*SIDE];
+    static struct Point verts[SIDE*SIDE];
+    static struct Face faces[2*(SIDE-1)*(SIDE-1)];
+    static int last_x, last_y, face_count, ready;
+    struct Screen projected[SIDE*SIDE];
     // Shift the existing grid one cell toward the view on each dominant axis.
     int tx=(px>>12)-SIDE/2+(cam_s>2048)-(cam_s< -2048);
     int ty=(py>>12)-SIDE/2+(cam_c>2048)-(cam_c< -2048);
+    if(!ready || tx!=last_x || ty!=last_y){
+        face_count=0;last_x=tx;last_y=ty;ready=1;
+        for(int j=0;j<SIDE;j++)for(int i=0;i<SIDE;i++){
+            unsigned row=ty+j-CITY_YMIN,column=tx+i-CITY_XMIN;
+            int z=-32768;
+            if(row<COUNT(land_rows)){
+                const struct LandRow *r=land_rows+row;
+                if(column>=r->start && column<r->end)z=land_heights[r->offset+column-r->start];
+            }
+            verts[j*SIDE+i]=(struct Point){i*4096,j*4096,z,0};
+        }
+        for(int j=0;j<SIDE-1;j++)for(int i=0;i<SIDE-1;i++){
+            int n=j*SIDE+i;
+            for(int k=0;k<2;k++){
+                int ids[]={n+k*(SIDE+1),n+1,n+SIDE};
+                if(verts[ids[0]].z==-32768 || verts[ids[1]].z==-32768 || verts[ids[2]].z==-32768)continue;
+                int gx=tx+i-CITY_XMIN,gy=ty+j-CITY_YMIN,span=16;
+                int tile=(gy>>4)*GROUND_COLS+(gx>>4);
+                if(tx+i>=-4 && tx+i<4 && ty+j>=-4 && ty+j<8){
+                    gx=tx+i+4;gy=ty+j+4;span=4;
+                    tile=GROUND_CITY_TILES+2*(gy>>2)+(gx>>2);
+                }
+                int step=64/span,u=(gx&(span-1))*step,v=(gy&(span-1))*step;
+                int right=bound(u+step,0,63),top=bound(v+step,0,63);
+                faces[face_count++]=(struct Face){{ids[0],ids[1],ids[2]},{k?right:u,k?top:v,right,v,u,top},52,tile};
+            }
+        }
+    }
     MATRIX m=world_view;
     int x=tx*4096+2048,y=ty*4096+2048;
     for(int j=0;j<3;j++)m.t[j]+=(m.m[j][0]*x+m.m[j][1]*y)>>12;
-    for(int j=0;j<SIDE;j++)for(int i=0;i<SIDE;i++){
-        unsigned row=ty+j-CITY_YMIN,column=tx+i-CITY_XMIN;
-        int z=-32768;
-        if(row<COUNT(land_rows)){
-            const struct LandRow *r=land_rows+row;
-            if(column>=r->start && column<r->end)z=land_heights[r->offset+column-r->start];
-        }
-        verts[j*SIDE+i]=(struct Point){i*4096,j*4096,z,0};
-    }
     configure_view(&m);project(verts,projected,SIDE*SIDE);
-    for(int j=0;j<SIDE-1;j++)for(int i=0;i<SIDE-1;i++){
-        int n=j*SIDE+i;
-        for(int k=0;k<2;k++){
-            int ids[]={n+k*(SIDE+1),n+1,n+SIDE};
-            if(verts[ids[0]].z==-32768 || verts[ids[1]].z==-32768 || verts[ids[2]].z==-32768)continue;
-            const struct Screen *a=projected+ids[0],*b=projected+ids[1],*c=projected+ids[2];
-            if(a->depth<NEAR_PLANE && b->depth<NEAR_PLANE && c->depth<NEAR_PLANE)continue;
-            int gx=tx+i-CITY_XMIN,gy=ty+j-CITY_YMIN,span=16;
-            int tile=(gy>>4)*GROUND_COLS+(gx>>4);
-            if(tx+i>=-4 && tx+i<4 && ty+j>=-4 && ty+j<8){
-                gx=tx+i+4;gy=ty+j+4;span=4;
-                tile=GROUND_CITY_TILES+2*(gy>>2)+(gx>>2);
-            }
-            int step=64/span,u=(gx&(span-1))*step,v=(gy&(span-1))*step;
-            int right=bound(u+step,0,63),top=bound(v+step,0,63);
-            struct Face f={{0},{k?right:u,k?top:v,right,v,u,top},52,tile};
-            if(a->depth>=NEAR_PLANE && b->depth>=NEAR_PLANE && c->depth>=NEAR_PLANE){
-                if((a->x<0 && b->x<0 && c->x<0) || (a->x>=320 && b->x>=320 && c->x>=320) ||
-                   (a->y<0 && b->y<0 && c->y<0) || (a->y>=240 && b->y>=240 && c->y>=240))continue;
-                if((unsigned)(a->x|a->y|b->x|b->y|c->x|c->y)<=511){
-                    if(used<packet_limit)textured_face(packets+used++,BUCKETS-1,a,b,c,&f,ground_styles[tile],street_shade,0,0);
-                }else emit_triangle(a,b,c,f.uv,&f,1,0,1);
-                continue;
-            }
-            struct Corner poly[4];int count=0;
-            for(int h=0;h<3;h++){
-                int prev=(h+2)%3;
-                struct Corner a={projected[ids[prev]],f.uv[2*prev],f.uv[2*prev+1]};
-                struct Corner b={projected[ids[h]],f.uv[2*h],f.uv[2*h+1]};
-                if((a.point.depth>=NEAR_PLANE)!=(b.point.depth>=NEAR_PLANE))poly[count++]=edge_crossing(a,b);
-                if(b.point.depth>=NEAR_PLANE)poly[count++]=b;
-            }
-            for(int h=2;h<count;h++){
-                unsigned char uv[]={poly[0].u,poly[0].v,poly[h-1].u,poly[h-1].v,poly[h].u,poly[h].v};
-                emit_triangle(&poly[0].point,&poly[h-1].point,&poly[h].point,uv,&f,1,0,1);
-            }
+    for(int i=0;i<face_count;i++){
+        const struct Face *f=faces+i;
+        const uint16_t *ids=f->ids;
+        const struct Screen *a=projected+ids[0],*b=projected+ids[1],*c=projected+ids[2];
+        if(a->depth<NEAR_PLANE && b->depth<NEAR_PLANE && c->depth<NEAR_PLANE)continue;
+        if(a->depth>=NEAR_PLANE && b->depth>=NEAR_PLANE && c->depth>=NEAR_PLANE){
+            if((a->x<0 && b->x<0 && c->x<0) || (a->x>=320 && b->x>=320 && c->x>=320) ||
+               (a->y<0 && b->y<0 && c->y<0) || (a->y>=240 && b->y>=240 && c->y>=240))continue;
+            if((unsigned)(a->x|a->y|b->x|b->y|c->x|c->y)<=511){
+                if(used<packet_limit)textured_face(packets+used++,BUCKETS-1,a,b,c,f,ground_styles[f->shade],street_shade,0,0);
+            }else emit_triangle(a,b,c,f->uv,f,1,0,1);
+            continue;
+        }
+        struct Corner poly[4];int count=0;
+        for(int h=0;h<3;h++){
+            int prev=(h+2)%3;
+            struct Corner a={projected[ids[prev]],f->uv[2*prev],f->uv[2*prev+1]};
+            struct Corner b={projected[ids[h]],f->uv[2*h],f->uv[2*h+1]};
+            if((a.point.depth>=NEAR_PLANE)!=(b.point.depth>=NEAR_PLANE))poly[count++]=edge_crossing(a,b);
+            if(b.point.depth>=NEAR_PLANE)poly[count++]=b;
+        }
+        for(int h=2;h<count;h++){
+            unsigned char uv[]={poly[0].u,poly[0].v,poly[h-1].u,poly[h-1].v,poly[h].u,poly[h].v};
+            emit_triangle(&poly[0].point,&poly[h-1].point,&poly[h].point,uv,f,1,0,1);
         }
     }
 }
@@ -1818,6 +1856,27 @@ static void draw_close_palms(int x,int y){
     }
 }
 #include "building_draw.h"
+// Distant bank relief shares the skyline ordering scale. Detailed streamed
+// terrain draws in front as soon as it arrives.
+static void draw_north_bank(void){
+    if(!visible_bounds(-66*UNIT,2514*UNIT,12*UNIT,2596*UNIT,240*UNIT))return;
+    MATRIX m=building_view(-24*UNIT,2556*UNIT,0);
+    configure_view(&m);
+    project_batch(north_bank_points,screen,COUNT(north_bank_points));
+    for(unsigned i=0;i<COUNT(north_bank_faces) && used<packet_limit;i++){
+        const unsigned char *indices=north_bank_faces[i];
+        const struct Screen *a=screen+indices[0],*b=screen+indices[1],*c=screen+indices[2];
+        if(a->depth<NEAR_PLANE || b->depth<NEAR_PLANE || c->depth<NEAR_PLANE || outside_view(a,b,c))continue;
+        int depth=(a->depth+b->depth+c->depth)/(3*4*UNIT);
+        POLY_F3 *poly=(POLY_F3*)&packets[used++].triangle;
+        setPolyF3(poly);
+        setRGB0(poly,north_bank_color[0]*street_shade>>7,north_bank_color[1]*street_shade>>7,north_bank_color[2]*street_shade>>7);
+        __builtin_memcpy(&poly->x0,a,4);__builtin_memcpy(&poly->x1,b,4);__builtin_memcpy(&poly->x2,c,4);
+        addPrim(depth_tag(BUCKETS-180+bound(depth,0,SKYLINE_RANGE/4)),poly);
+    }
+}
+
+
 static void draw_city_backdrop(int px,int py){
     update_view_planes();
     const struct CityCell *local=cell_at(px>>12,py>>12);
@@ -1833,6 +1892,7 @@ static void draw_city_backdrop(int px,int py){
     }
     diag_step(24,"HORIZON");
     draw_skyline(0);
+    draw_north_bank();
     distant_land(px,py);
     configure_view(&world_view);
 }
@@ -2119,10 +2179,21 @@ static void drive_checkpoint(unsigned number) {
 
 // The GPU owns the previous ordering table until its draw finishes. Physics
 // and camera updates only need CPU data and can run while that draw completes.
-static void begin_scene(int frame){
+static void begin_scene(void){
     DrawSync(0);
-    if(run.frames)pending_display_y=display[frame].disp.y;
     ClearOTagR(order,ORDER_SIZE);
+}
+
+static char *format_coordinate(char *out,int position){
+    if(position<0)*out++='-';
+    unsigned scaled=((unsigned)abs(position)*100+UNIT/2)/UNIT;
+    unsigned whole=scaled/100;
+    char digits[10];
+    int count=0;
+    do{digits[count++]='0'+whole%10;whole/=10;}while(whole);
+    while(count)*out++=digits[--count];
+    *out++='.';*out++='0'+scaled/10%10;*out++='0'+scaled%10;
+    return out;
 }
 
 int main(void) {
@@ -2135,6 +2206,7 @@ int main(void) {
     init_angles();
     set_vehicle_gears(-1);
     init();
+    memcpy(RENDER_SCRATCH->clip_bins,clip_bins,sizeof(clip_bins));
     drive_checkpoint(10);
     HeapUsage usage;
     GetHeapUsage(&usage);
@@ -2206,7 +2278,7 @@ int main(void) {
         radio_tick(edge,map_open,urgent_ground);
         drive_checkpoint(22);
         int overlap_drive=run.speed && !run.on_foot && !map_open && !trainer_menu && !clip_open;
-        if(!overlap_drive)begin_scene(frame);
+        if(!overlap_drive)begin_scene();
         clock_tick((buttons&PAD_SELECT)?edge:0,frame);
         drive_checkpoint(14);
         if(map_open || trainer_menu || clip_open || !run.health)foot_tick=VSync(-1);
@@ -2273,7 +2345,7 @@ int main(void) {
                 vehicle_floor_bucket=support_depth+(extent>>2)+8;
             }else vehicle_floor_bucket=support_depth+24;
             drive_checkpoint(16);
-            if(overlap_drive)begin_scene(frame);
+            if(overlap_drive)begin_scene();
             used=0;
             view(0);
             prepare_parked_ground(run.on_foot?run.player_x:run.x,focus_y);
@@ -2302,7 +2374,7 @@ int main(void) {
                 draw_player_vehicle();
                 street_shade=light;
             }
-            view(0);
+            configure_view(&world_view);
             find_posts(cam_x,cam_y);
             street_people();story_companion();patrol_tick();ambulance_tick();
             configure_view(&world_view);
@@ -2366,16 +2438,17 @@ int main(void) {
             }
             char indicator[]="GEAR 1 / FPS: --";
             indicator[5]=run.gear?'0'+run.gear:'R';
-            if(fps)sprintf(indicator+14,"%02u",fps);
+            if(fps){indicator[14]='0'+fps/10;indicator[15]='0'+fps%10;}
             if(!clip_open && !map_open)objective=street_race_prompt(edge,safehouse_prompt(edge,objective));
             void *next=FntSort(order,hud_packets,8,8,clip_open?clips[clip_index].package:label);
             next=FntSort(order,next,8,22,clip_open?clips[clip_index].name:run.on_foot?"TOMMY   ON FOOT":indicator);
             if(!clip_open){
                 int x=run.on_foot?run.player_x:run.x;
                 int y=run.on_foot?run.player_y:run.y;
-                unsigned ax=(abs(x)*100+UNIT/2)/UNIT,ay=(abs(y)*100+UNIT/2)/UNIT;
-                char coordinates[48];
-                sprintf(coordinates,"X %s%u.%02u Y %s%u.%02u",x<0?"-":"",ax/100,ax%100,y<0?"-":"",ay/100,ay%100);
+                char coordinates[48]="X ";
+                char *cursor=format_coordinate(coordinates+2,x);
+                *cursor++=' ';*cursor++='Y';*cursor++=' ';
+                *format_coordinate(cursor,y)=0;
                 next=FntSort(order,next,8,32,objective);
                 next=FntSort(order,next,8,42,coordinates);
             }
@@ -2429,9 +2502,9 @@ int main(void) {
         previous=now; run.camera_distance=resolved_distance;run.camera_obstacle=resolved_obstacle;
         drive_checkpoint(21);
         run.frames++;
-        PutDrawEnv(draw+frame);
         if(used>run.max_packets)run.max_packets=used;
-        SetDispMask(1);DrawOTag(order+ORDER_SIZE-1);
+        SetDispMask(1);DrawOTagEnv(order+ORDER_SIZE-1,draw+frame);
+        pending_display_y=display[frame^1].disp.y;
         drive_checkpoint(23);
         frame^=1;
     }

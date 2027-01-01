@@ -116,7 +116,12 @@ static volatile int pending_display_y=-1;
 static unsigned presentation_tick;
 static void diag_vblank(void) {
     if(presentation_tick<2)presentation_tick++;
-    if(pending_display_y>=0 && presentation_tick>=2){
+    // The flip can become eligible during simulation or streaming. Use the
+    // same queue, DMA and GPU readiness conditions as the blocking DrawSync.
+    unsigned gpu=GPU_GP1;
+    if(pending_display_y>=0 && presentation_tick>=2 && !DrawSync(1) &&
+       !(DMA_CHCR(DMA_GPU)&(1u<<24)) && (gpu&(1u<<26)) &&
+       (!(gpu&(3u<<29)) || (gpu&(1u<<28)))){
         visible_y=pending_display_y;
         GPU_GP1=0x05000000u|(visible_y<<10);
         presentation_tick=0;
