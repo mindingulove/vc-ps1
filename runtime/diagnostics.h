@@ -16,7 +16,7 @@ static unsigned report_font_stride;
 static const char *const drive_steps[] = {
     "MEMORY ACCOUNTING","WORLD STREAM","ROSTER AND CITY","INPUT AND RADIO",
     "ORDER TABLE AND INPUT","PHYSICS AND CAMERA","CAR AND RESIDENT WORLD",
-    "TERRAIN AND POSTS","TRAFFIC AND ACTORS","HUD","AUDIO AND VSYNC",
+    "TERRAIN AND POSTS","PLAYER AND FX","HUD","AUDIO AND VSYNC",
     "SUBMIT GPU LIST","WAIT GPU","PRESENT FRAME"
 };
 
@@ -29,6 +29,15 @@ static void diag_step(unsigned step, const char *operation) {
     diag.step=step;
     diag.operation=operation;
     diag.age=0;
+}
+
+// The interrupt samples the active checkpoint even while the main thread is blocked.
+static volatile uint8_t timing_samples[128];
+static volatile unsigned timing_write;
+static volatile int timing_enabled;
+static int report_chord(int buttons) {
+    const int chord=PAD_START|PAD_SELECT|PAD_L1|PAD_R1;
+    return (buttons & chord)==chord;
 }
 
 static unsigned report_y;
@@ -72,6 +81,24 @@ static void report_values(int line, const char *label, unsigned a, unsigned b) {
     report_line(line,text);
 }
 
+static void report_timing(void) {
+    unsigned counts[37]={0},total=0,hot=0;
+    for(unsigned i=0;i<COUNT(timing_samples);i++){
+        unsigned step=timing_samples[i];
+        if(step && step<COUNT(counts)){counts[step]++;total++;}
+    }
+    for(unsigned i=1;i<COUNT(counts);i++)if(counts[i]>counts[hot])hot=i;
+    const char *label="NO FRAME SAMPLES";
+    if(hot>=11 && hot<=23)label=drive_steps[hot-10];
+    if(hot==24)label="HORIZON";
+    if(hot==25)label="GROUND";
+    if(hot==26)label="FACADES";
+    if(hot==28)label="PROPS";
+    if(hot==35)label="STREET ACTORS";
+    if(hot==36)label="DISPLAY WAIT";
+    report_values(17,label,counts[hot],total);
+}
+
 static __attribute__((noreturn)) void diag_report(const char *reason) {
     unsigned cause,pc,bad;
     __asm__ volatile("mfc0 %0,$13\n\tmfc0 %1,$14\n\tmfc0 %2,$8\n\tnop" :
@@ -106,6 +133,7 @@ static __attribute__((noreturn)) void diag_report(const char *reason) {
     report_values(14,"WORLD X / Y",run.x,run.y);
     report_values(15,"CITY / BUILD PAGES",run.city_loads,run.building_pages);
     report_values(16,"HEAP / VRAM BYTES",run.heap_bytes,run.vram_bytes);
+    report_timing();
     report_line(18,"TAKE A PHOTO THEN RESET");
     for (;;) {}
 }
@@ -115,6 +143,7 @@ static __attribute__((noreturn)) void diag_report(const char *reason) {
 static volatile int pending_display_y=-1;
 static unsigned presentation_tick;
 static void diag_vblank(void) {
+    if(timing_enabled)timing_samples[timing_write++ & 127]=diag.step;
     if(presentation_tick<2)presentation_tick++;
     // The flip can become eligible during simulation or streaming. Use the
     // same queue, DMA and GPU readiness conditions as the blocking DrawSync.
@@ -179,8 +208,7 @@ static int diag_sync(int mode,uint8_t *result) {
 // Collect a report for a visual or audio failure while the game still advances.
 static void diag_controller(int buttons) {
     static unsigned held_since;
-    const int chord=PAD_START|PAD_SELECT|PAD_L1|PAD_R1;
-    if ((buttons & chord)!=chord) { held_since=0; return; }
+    if (!report_chord(buttons)) { held_since=0; return; }
     unsigned now=VSync(-1);
     if (!held_since) held_since=now;
     if (now-held_since>=120) diag_report("CONTROLLER REQUEST");

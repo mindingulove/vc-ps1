@@ -22,6 +22,11 @@ export VC_IMPACT=$(symbol impacted_cars) VC_PED_BODY=$(symbol ped_bodies) VC_TRA
 export VC_TRAFFIC_SPRITES=$(symbol traffic_sprite_mask)
 export VC_AMBIENT_REQUEST=$(symbol ambient_request)
 export VC_CRASH_DAMAGE=$(symbol crash_damage) VC_ROSTER_REQUEST=$(symbol roster_requested) VC_ROSTER_IDS=$(symbol roster_ids) VC_SIREN=$(symbol player_siren)
+if [ "${1:-}" = aim-strafe ]; then
+    VC_CURB_TEST=aim-strafe-pad replay
+    VC_CURB_TEST=aim-strafe-stick replay
+    exit
+fi
 if [ "${1:-}" = mission-movie ]; then
     VC_CURB_TEST=mission-movie replay
     exit

@@ -101,6 +101,7 @@ While driving, the HUD shows `GEAR 1 / FPS: 25`, for example. The counter measur
 | Enter or exit a car, pull its driver out, or throw a nearby pedestrian | Triangle | F |
 | Change station | D-pad up/down | Mouse wheel |
 | Aim on foot | Hold R1 to lock on, L2/R2 switch targets | Hold left mouse to aim and fire repeatedly, or hold right mouse or Z to aim only. Move mouse to turn and WASD to move |
+| Strafe and shoot on foot | Equip a gun with R1 released. Hold R1 and Circle, then move left or right with the D-pad or left stick | Hold left mouse and move with A/D |
 | Attack, cycle weapon | Circle, L2/R2 | Left click, Q/E or wheel |
 | Run on foot | Hold Cross while moving | Hold Left Shift while moving |
 | Jump on foot | Square | Space |
@@ -213,6 +214,8 @@ The retail PS1 has 2 MiB of main RAM, 1 KiB of CPU scratchpad and 1 MiB of VRAM.
 ### PS1 hardware reports
 
 When a frame stops advancing, leave the console on for 20 seconds. Photograph the entire report before pressing Reset. If gameplay still accepts input, hold Start + Select + L1 + R1 for about two seconds to request a report. Requesting a report stops the game until reset. If the report never appears, photograph the last visible label and note whether sound continues.
+
+For low FPS, hold the report shortcut while the slowdown is visible. The line above “TAKE A PHOTO THEN RESET” names the most frequently sampled gameplay phase. Its two hexadecimal numbers give samples in that phase and total samples across the latest 128 gameplay VBlanks (about two seconds at 60 Hz). A sample includes time spent waiting inside that phase.
 
 The report identifies the build, last operation, frame, recent checkpoints, GPU and DMA state, and most recent disc request. Numeric fields are hexadecimal. The low byte of TRACE holds the newest checkpoint. CD LBA is the absolute sector of the most recent request. RESULT is the most recently observed read status, and ERRORS counts observed failures. PC and CAUSE identify the exception on a CPU exception report. On a watchdog report PC samples the interrupted execution context. On a controller report those registers can reflect an earlier exception or interrupt. BADADDR is meaningful only for applicable address faults. Use the matching build's ELF or map when resolving addresses.
 

@@ -124,7 +124,10 @@ int main(int argc,char **argv){
     if(!retro_load_game(&game))return 1;
     int extras=getenv("VC_CURB_TEST") && !strcmp(getenv("VC_CURB_TEST"),"traffic-controls");
     int analog_skid=getenv("VC_CURB_TEST") && !strcmp(getenv("VC_CURB_TEST"),"analog-skid");
-    retro_set_controller_port_device(0,(extras || analog_skid || (getenv("VC_CURB_TEST") && strstr(getenv("VC_CURB_TEST"),"j-turn")))?analog_device:RETRO_DEVICE_JOYPAD);
+    const char *variant=getenv("VC_CURB_TEST");
+    int aim_stick=variant && !strcmp(variant,"aim-strafe-stick");
+    int aim_strafe=aim_stick || (variant && !strcmp(variant,"aim-strafe-pad"));
+    retro_set_controller_port_device(0,(extras || aim_stick || analog_skid || (getenv("VC_CURB_TEST") && strstr(getenv("VC_CURB_TEST"),"j-turn")))?analog_device:RETRO_DEVICE_JOYPAD);
     if(extras || (getenv("VC_CURB_TEST") && !strcmp(getenv("VC_CURB_TEST"),"aim-target")))retro_set_controller_port_device(1,mouse_device);
     const unsigned address=strtoul(argv[3],NULL,16)&0x1fffff;
     unsigned end=strtoul(argv[4],NULL,16)&0x1fffff;
@@ -136,7 +139,6 @@ int main(int argc,char **argv){
     struct State state={0};
     int supported=0,travel_min=0,travel_max=0,max_split=0;
     int clean_before_curb=1,post_contacts=0;
-    const char *variant=getenv("VC_CURB_TEST");
     int slow=variant && strcmp(variant,"slow")==0;
     int left=variant && strcmp(variant,"left")==0;
     int right=variant && strcmp(variant,"right")==0;
@@ -1686,6 +1688,43 @@ int main(int argc,char **argv){
             }
             continue;
         }
+        if(aim_strafe && state.stream==3){
+            static int begin,last_x,last_y,last_heading,last_shots,walking_shots[2];
+            static double sideways[2];
+            if(!begin){
+                int pose[]={70*64,196*64,0,0};
+                memcpy(ram+address,pose,sizeof(pose));
+                begin=state.frames;
+            }
+            int t=state.frames-begin-50;
+            pressed=t==1?1u<<RETRO_DEVICE_ID_JOYPAD_X:t==5?1u<<RETRO_DEVICE_ID_JOYPAD_R2:0;
+            if(t==10){
+                if(!state.on_foot || state.weapon!=1)return 1;
+                // Start clear of the car door so both directions are walkable.
+                int start[]={state.x,state.y+4*64,0};
+                memcpy(ram+address+offsetof(struct State,player_x),start,sizeof(start));
+            }
+            if(t>=13 && t<=92){
+                int leg=t>=53;
+                double yaw=last_heading*(6.283185307179586/4096.0);
+                double right=(state.player_x-last_x)*cos(yaw)-(state.player_y-last_y)*sin(yaw);
+                sideways[leg]+=leg?right:-right;
+                if((leg?right:-right)>0 && state.shots>last_shots)walking_shots[leg]++;
+            }
+            last_x=state.player_x;last_y=state.player_y;last_heading=state.player_heading;last_shots=state.shots;
+            if(t>=12 && t<92){
+                int left=t<52;
+                pressed=(1u<<RETRO_DEVICE_ID_JOYPAD_R)|(1u<<RETRO_DEVICE_ID_JOYPAD_A);
+                if(aim_stick)steer_x=left?-32767:32767;
+                else pressed|=1u<<(left?RETRO_DEVICE_ID_JOYPAD_LEFT:RETRO_DEVICE_ID_JOYPAD_RIGHT);
+            }
+            if(t==92){
+                printf("%s moved left %.2f m, right %.2f m and fired on %d/%d moving frames (left/right)\n",
+                       variant,sideways[0]/64,sideways[1]/64,walking_shots[0],walking_shots[1]);
+                return sideways[0]<64 || sideways[1]<64 || !walking_shots[0] || !walking_shots[1];
+            }
+            continue;
+        }
         if(variant && !strcmp(variant,"weapon-aim") && state.stream==3){
             static int begin;
             if(!begin){
@@ -2695,7 +2734,7 @@ int main(int argc,char **argv){
             if(state.frames-seeded>150){printf("Streamed curb stalled at %.2f, contacts=%d\n",state.x/64.,state.solid_kind);return 1;}
             continue;
         }
-        if(variant && (!strcmp(variant,"combat") || !strcmp(variant,"gunshot-flee") || !strcmp(variant,"gunshot-death") || !strcmp(variant,"aim-target") || !strcmp(variant,"weapon-aim") || !strcmp(variant,"dakota") || !strcmp(variant,"ped-hood") || !strcmp(variant,"ped-heavy") || !strcmp(variant,"ped-light") || !strcmp(variant,"traffic-signal") || !strcmp(variant,"bridge") || !strcmp(variant,"street-contact") || !strcmp(variant,"macalpin") || !strcmp(variant,"taxi") || !strcmp(variant,"city-drive") || !strcmp(variant,"city-curb") || !strcmp(variant,"beach") || !strcmp(variant,"storefront"))){
+        if(variant && (aim_strafe || !strcmp(variant,"combat") || !strcmp(variant,"gunshot-flee") || !strcmp(variant,"gunshot-death") || !strcmp(variant,"aim-target") || !strcmp(variant,"weapon-aim") || !strcmp(variant,"dakota") || !strcmp(variant,"ped-hood") || !strcmp(variant,"ped-heavy") || !strcmp(variant,"ped-light") || !strcmp(variant,"traffic-signal") || !strcmp(variant,"bridge") || !strcmp(variant,"street-contact") || !strcmp(variant,"macalpin") || !strcmp(variant,"taxi") || !strcmp(variant,"city-drive") || !strcmp(variant,"city-curb") || !strcmp(variant,"beach") || !strcmp(variant,"storefront"))){
             static int point,remote_frame,remote_blanks,peak,previous,first_loads,previous_loads;
             static int timed_frames[2],timed_vblanks[2];
             static int hotel_lod_frames;

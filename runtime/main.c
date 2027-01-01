@@ -2220,7 +2220,13 @@ int main(void) {
     const unsigned refresh_hz=GetVideoMode()==MODE_PAL?50:60;
     unsigned fps=0,sample_frames=0,sample_start=0;
     for (;;) {
-        if(movie_queue || (run.story_suit && suit_loaded!=run.story_suit)){play_story_movies(&frame);previous=last_buttons=read_buttons();sample_start=sample_frames=fps=0;}
+        if(movie_queue || (run.story_suit && suit_loaded!=run.story_suit)){
+            timing_enabled=0;
+            play_story_movies(&frame);
+            last_buttons=read_buttons();
+            previous=0;
+            sample_start=sample_frames=fps=0;
+        }
         drive_checkpoint(11);
         building_eye_z=chassis_height/64;finish_building_read();
         if(arrival_requested<0 && (requested_action<0 || run.stream==NORTH_READING))north_tick();
@@ -2258,6 +2264,7 @@ int main(void) {
             request_buildings(px,py,camera_heading,1,rx,ry);
         drive_checkpoint(13);
         int buttons=read_buttons();
+        timing_enabled=run.frames && !map_open && !clip_open && !trainer_menu && !report_chord(buttons);
         diag_controller(buttons);
         volatile PADTYPE *mouse=(volatile PADTYPE*)pad[1];
         if(run.on_foot && !map_open && !clip_open && !mouse->stat && mouse->type==PAD_ID_MOUSE){
@@ -2344,8 +2351,11 @@ int main(void) {
                 int extent=vehicle_half(run.vehicle_model,1)+vehicle_half(run.vehicle_model,0);
                 vehicle_floor_bucket=support_depth+(extent>>2)+8;
             }else vehicle_floor_bucket=support_depth+24;
+            if(overlap_drive){
+                diag_step(22,"WAIT GPU");
+                begin_scene();
+            }
             drive_checkpoint(16);
-            if(overlap_drive)begin_scene();
             used=0;
             view(0);
             prepare_parked_ground(run.on_foot?run.player_x:run.x,focus_y);
@@ -2366,6 +2376,7 @@ int main(void) {
                 draw_city_backdrop(run.on_foot?run.player_x:run.x,focus_y);
             }
             if(ground_prepared<2 && suppressed_skyline_pages)packet_limit=frame_limit-BUILDING_FALLBACK_PACKETS;
+            diag_step(35,"STREET ACTORS");
             street_fx(buttons);
             if(!early_car &&
                (!run.on_foot || (abs(run.player_x-run.x)<16*UNIT && abs(run.player_y-run.y)<16*UNIT))){
@@ -2471,6 +2482,7 @@ int main(void) {
         RECT full={0,0,0,0};
         setTexWindow(&hud_window,&full); addPrim(order,&hud_window);
         run.signal_lights=visible_signals;run.reverse_lights=visible_reverse;run.damage_particles=visible_damage;
+        diag_step(36,"DISPLAY WAIT");
         while(pending_display_y>=0)VSync(0);
         int now=VSync(-1);
         unsigned ticks=(unsigned)now-sample_start;
