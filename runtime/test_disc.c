@@ -76,6 +76,13 @@ static void video(const void *data,unsigned w,unsigned h,size_t pitch) {
     FILE *out = fopen(snapshot ? snapshot : capture,"wb");
     snapshot=NULL;
     if (!out) exit(2);
+    // Beetle includes 15 overscan pixels at either side of the 320x240
+    // framebuffer. Screenshot checks use coordinates inside the framebuffer.
+    if(w==350 && h==240){
+        unsigned bytes=format==RETRO_PIXEL_FORMAT_XRGB8888?4:2;
+        data=(const unsigned char *)data+15*bytes;
+        w=320;
+    }
     fprintf(out,"P6\n%u %u\n255\n",w,h);
     for (unsigned y=0;y<h;y++) {
         const uint16_t *row=(const uint16_t *)((const char *)data+y*pitch);

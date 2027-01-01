@@ -800,6 +800,25 @@ static __attribute__((noinline)) void emit_triangle(const struct Screen *a,const
                  ay<=-1023 || by<=-1023 || cy<=-1023 || ay>=1023 || by>=1023 || cy>=1023)){
         clip_large(a,b,c,uv,f,ground,single_sided);return;
     }
+    // Streamed wall triangles all use the current page's atlas. Finish them
+    // here, including depth bias and alpha, before testing unrelated materials.
+    if(f->tex==254 && !single_sided && !ground && building_floor_z!=-32768){
+        int shade=f->shade;
+        int area=(bx-ax)*(cy-ay)-(by-ay)*(cx-ax);
+        if(!area || ((shade&64) && area>0) || used>=packet_limit)return;
+        int bucket=face_bucket(a->depth+b->depth+c->depth);
+        if(bucket>=BUCKETS/2)return;
+        if((shade&0xb0) && bucket>24 && bucket<1000 &&
+           !close_architecture(f,bucket*4) && !hotel_face_near(f,bucket*4)){
+            bucket=facade_depth(a,b,c,bucket);
+            if(shade&32)bucket=bound(bucket-12,0,BUCKETS/2-1);
+        }
+        if(support_floor_face && bucket<vehicle_floor_bucket)bucket=vehicle_floor_bucket;
+        int light=(shade&16)?street_shade*3/4:street_shade;
+        struct RigidStyle style=facade_styles[active_building_slot][far_building_texture][shade&128?16:shade&15];
+        textured_uv(packets+used++,bucket,a,b,c,uv,style,light,(shade&80)==16,far_building_texture);
+        return;
+    }
     // Common opaque surfaces are two-sided. The rasterizer discards zero-area
     // triangles; these materials need no CPU winding test or facade plane solve.
     if(f->tex==56 || f->tex==DRIVE_COVER){
@@ -1292,6 +1311,9 @@ static void draw_mesh_faces(const struct Mesh *mesh,int ground,int chase,int fir
         const struct Screen *a=screen+ia,*b=screen+ib,*c=screen+ic;
         int in_front=(a->depth>=NEAR_PLANE)+(b->depth>=NEAR_PLANE)+(c->depth>=NEAR_PLANE);
         if(!in_front || (in_front==3 && outside_view(a,b,c)))continue;
+        // With all corners in front of the near plane, a back-facing wall
+        // stays back-facing under subdivision. Skip its lighting and splits.
+        if(in_front==3 && f->tex==254 && (f->shade&64) && screen_area(a,b,c)>0)continue;
         bridge_support_behind_deck=view_above_support(f,mesh->points,ia,ib,ic);
         int ground_face=ground;
         // A long pavement face can span both sides of the player in depth.
@@ -1599,6 +1621,7 @@ static void draw_far_world(const struct Mesh *mesh,int first,int end,int lod,int
             textured_face(packets+used++,bucket,a,b,c,f,*style,light,0,0);
             continue;
         }
+        if(f->tex==254 && (f->shade&64) && screen_area(a,b,c)>0)continue;
         bridge_support_behind_deck=view_above_support(f,mesh->points,ia,ib,ic);
         unsigned depth_sum=a->depth+b->depth+c->depth;
         // Both detail paths use the same 32 m cutoff on average vertex depth.
