@@ -1082,6 +1082,23 @@ int main(int argc,char **argv){
             }
             continue;
         }
+        if(variant && !strcmp(variant,"grass-median-drive") && state.frames>=6){
+            int t=state.frames-6;
+            static int captured;
+            if(t<=4 && abs(state.x-(int)lround(-256.55*64))>64){
+                int pose[]={lround(-256.55*64),lround(-165.80*64),56,0};
+                memcpy(ram+address,pose,sizeof(pose));
+            }
+            pressed=t>=70?1u<<RETRO_DEVICE_ID_JOYPAD_B:0;
+            if(t>=70 && !captured && abs(state.x+256*64)<2*64 && state.y>=-158*64 && state.speed>0 && state.grounded>=3){
+                captured=1;snapshot="build/disc/grass-median-drive.ppm";want_capture=1;
+            }
+            if((t>=70 && state.y>=-150*64) || t>=220){
+                printf("Driven median at %.2f %.2f, moving frame captured %d\n",state.x/64.,state.y/64.,captured);
+                return !(captured && state.y>=-150*64);
+            }
+            continue;
+        }
         if(variant && !strcmp(variant,"grass-tyres") && state.frames>=6){
             static int marks,loose_skid,paved_skid;
             int t=state.frames-6;
@@ -1416,9 +1433,14 @@ int main(int argc,char **argv){
             {"bridge775",-1010.91,775.50,2950,500,168},{"pier938",140.56,937.81,2890,-360,168},
             {"skyline907",62.11,907.17,2670,0},
             {"start-road-rear",28,-28,220,1828,96},
+            {"northstar281",-60.19,-280.95,2800,0},
+            {"northstar281-turn",-60.19,-280.95,2500,0},
+            {"grass-median158",-255.86,-157.80,0,0},
+            {"grass-median134",-253.78,-133.80,2104,0},
             {"northstar292",-81.13,-292.58,2780,0},
             {"deco-west328",-10.28,328.22,3130,-20},{"deco-west332",-23,332.23,3180,0},
             {"deco-north534",-0.22,534.25,350,-55,-65},{"deco-north542",6.22,542.86,350,-40,-65},
+            {"shop-orbit445",-105.55,445.11,768,0,60},
             {"frontage-orbit749",273.31,749.59,3450,0,-50},
             {"ocean-grass94",62.97,94.03,2180,-1300,100},
             {"ocean-lines15",36.41,15.25,170,0,90},
@@ -1464,24 +1486,36 @@ int main(int argc,char **argv){
             static int start_blank,previous_blank,peak_blank;
             if(t==60)start_blank=previous_blank=state.vblanks;
             if(t>60){int gap=state.vblanks-previous_blank;if(gap>peak_blank)peak_blank=gap;previous_blank=state.vblanks;}
-            if(!strcmp(variant,"frontage-orbit749")){
+            int shop=!strcmp(variant,"shop-orbit445");
+            if(shop || !strcmp(variant,"frontage-orbit749")){
                 struct State *live=(struct State *)(ram+address);
-                if(t==5)*(int *)(ram+(strtoul(getenv("VC_ROSTER_REQUEST"),NULL,16)&0x1fffff))=10;
+                if(!shop && t==5)*(int *)(ram+(strtoul(getenv("VC_ROSTER_REQUEST"),NULL,16)&0x1fffff))=10;
                 *(int *)(ram+(strtoul(getenv("VC_CLOCK"),NULL,16)&0x1fffff))=21*60+24;
                 // Repeat the second turn under draw-command pressure so losing a
                 // submitted facade is observable even on an otherwise quiet street.
-                if(t>=248){
+                if(!shop && t>=248){
                     const char *limit=getenv("VC_PACKET_LIMIT");
                     if(!limit || !*limit)return 2;
                     *(int *)(ram+(strtoul(limit,NULL,16)&0x1fffff))=2400;
                 }
                 int heading=t<120?1024:(1024+(t-120)*32)&4095;
                 live->orbit_yaw=heading-live->heading;
-                if(t>=120 && (heading==2944 || heading==3200 || heading==3584)){
+                static int shop_contact[2];
+                if(shop && t>=120 && t<376 && state.camera_obstacle==CAMERA_FACADE && state.camera_distance<440)
+                    shop_contact[(t-120)/128]=1;
+                if(shop && t>=120 && t<376 && (heading==1024 || heading==3584)){
+                    snprintf(path,sizeof(path),"build/disc/shop445-%d-%d.ppm",(t-120)/128,heading);
+                    snapshot=path;want_capture=1;
+                }
+                if(!shop && t>=120 && (heading==2944 || heading==3200 || heading==3584)){
                     snprintf(path,sizeof(path),"build/disc/orbit749-%d-%d.ppm",(t-120)/128,heading);
                     snapshot=path;want_capture=1;
                 }
                 if(t==376){
+                    if(shop){
+                        printf("Shop camera retracted on two passes: %d %d\n",shop_contact[0],shop_contact[1]);
+                        return !(shop_contact[0] && shop_contact[1] && first_building>=0);
+                    }
                     puts("Completed two night camera orbits at the Ocean Drive intersection");
                     // The final heading can show only the skyline under pressure.
                     // verify.sh checks the facade pixels captured on both turns.

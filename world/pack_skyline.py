@@ -30,6 +30,19 @@ records = []
 regions = []
 models = {}
 crossings = RoadCrossings(world, names)
+def corner_clearance(roof, width, depth):
+    # The elevation texture cannot describe empty space behind a rectangle's
+    # front edge. Measure that error in metres using the occupied plan view.
+    y, x = np.nonzero(roof[:, :, 3] >= 96)
+    if not len(x):
+        return 0
+    error = max(np.hypot((x-u)*width/32, (y-v)*depth/32).min()
+                for u in (0, 31) for v in (0, 31))
+    # At 170 px focal length this limits the apparent offset to about 20 px.
+    # Detailed building pages stream within 128 m. Beyond that keep the skyline.
+    return min(128, math.ceil(error * 8.5)) if error > 2 else 0
+
+
 for placement, view in zip(placement_ids, views):
     name = names[placement][0].lower()
     if name in {"od_bighotel_dy","buildingsite2","buildingground40","buildingground50","bldngst2mesh"}:continue  # Resident mesh retains the hotel wings and roof.
@@ -157,7 +170,8 @@ for placement, view in zip(placement_ids, views):
         store_corner_parts(sprite)
         continue
     records.append((round(center[0]), round(center[1]), round(center[2]), sprite,
-                    round(width / 2), round(depth / 2), round(height), owner&127, angle, owner>>7))
+                    round(width / 2), round(depth / 2), round(height), owner&127, angle, owner>>7,
+                    corner_clearance(view["rgba"][4], width, depth)))
 # The open construction floors, scaffold and excavated ground need a shared
 # silhouette while their independently streamed high-detail pages arrive.
 sys.path.insert(0,str(world.parents[1]/".deps/DragonFF"))

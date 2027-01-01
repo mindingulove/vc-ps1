@@ -76,7 +76,7 @@ static void draw_box_view(const struct Point *box,const MATRIX *view,int tex){
 }
 struct SkylineBuilding {
     short x,y,z;unsigned short sprite;
-    unsigned char width,depth;unsigned short height:9,owner_low:7;unsigned char angle,owner_high;
+    unsigned char width,depth;unsigned short height:9,owner_low:7;unsigned char angle,owner_high,corner_clearance;
 };
 #include "skyline.h"
 static void draw_ocean_hotel(void){
@@ -221,12 +221,16 @@ static void draw_skyline(unsigned missing){
         if(((resident&2) && owner==(unsigned)landmarks[1].placement) ||
            ((resident&4) && owner==(unsigned)landmarks[2].placement) ||
            ((resident&8) && owner==(unsigned)landmarks[3].placement))continue;
+        int recessed=b->corner_clearance &&
+            abs(across)<=(b->width+b->corner_clearance)*4096 &&
+            abs(along)<=(b->depth+b->corner_clearance)*4096;
         int close=abs(across)<=(b->width+32)*4096 && abs(along)<=(b->depth+32)*4096;
+        if(recessed && close)continue;
         if(missing && !close)continue;
         unsigned hotel=owner<COUNT(driving_lod_index)?driving_lod_index[owner]:0;
-        if(close && !driving_slots[hotel]){
+        if((close || recessed) && !driving_slots[hotel]){
             unsigned loaded=0,parts=0,slots=0;
-            if(owner==0x7fff)continue;
+            if(close && owner==0x7fff)continue;
             // An elevation on the edge of a bounding box can stand several metres
             // out in the street. Inside that margin only placed geometry is reliable.
             if(abs(across)<=(b->width+8)*4096 && abs(along)<=(b->depth+8)*4096)continue;
@@ -234,6 +238,9 @@ static void draw_skyline(unsigned missing){
                 const struct BuildingPage *page=building_pages+slot;
                 if(page->valid && page->placement==owner){loaded++;parts=page->parts;slots|=1u<<slot;}
             }
+            // Outside the immediate block keep the skyline until a real
+            // frontage has arrived, even if the placement spans several pages.
+            if(recessed && loaded)continue;
             int complete=parts && loaded==parts;
             if(!missing && complete)suppressed_skyline_pages|=slots;
             if(complete != (missing!=0))continue;

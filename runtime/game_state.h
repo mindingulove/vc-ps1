@@ -1,3 +1,6 @@
+/* Camera grid IDs 3 and 4 belong to the two resident palms. */
+enum { CAMERA_HOTEL = 1, CAMERA_GROUND = 2, CAMERA_FACADE = 5 };
+
 struct State {
     int x,y,heading,speed,stage,hits,buttons,frames,vblanks,worst;
     int gear,peak_gear,heap_bytes,vram_bytes,dented;

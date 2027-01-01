@@ -17,7 +17,7 @@ PARKING_BANDS = (1, (0, 1, 40, 41))
 PARKING_PAINT = (0, 40)
 
 
-def anchor_road_edges(faces, vertices, materials, *, texture_rows=None, paint_rows=None):
+def anchor_road_edges(faces, vertices, materials, *, texture_rows=None, paint_rows=None, select=None):
     points = [p[:3] for p in POINT.iter_unpack(vertices)]
     ids = {p: i for i, p in enumerate(points)}
     result = bytearray()
@@ -27,7 +27,7 @@ def anchor_road_edges(faces, vertices, materials, *, texture_rows=None, paint_ro
             style = materials.get(face[10]) if face[9] == 252 else None
         else:
             style = texture_rows.get(face[9])
-        if style is None:
+        if style is None or (select and not select([points[i] for i in face[:3]])):
             result.extend(FACE.pack(*face))
             continue
         axis, rows = style

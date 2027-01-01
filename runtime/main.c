@@ -722,6 +722,9 @@ static int hotel_bucket(int depth){
     return BUCKETS-180+bound(depth/UNIT,0,96);
 }
 static int building_floor_z=-32768;
+static inline int terrain_contact_face(const struct Face *f){
+    return f->tex==252 || f->tex==59 || f->tex==54 || (f->tex==253 && f->shade==121);
+}
 static int close_architecture(const struct Face *f,int z){
     return building_floor_z!=-32768 && z<12*UNIT && (f->tex==254 || f->tex==253);
 }
@@ -844,7 +847,7 @@ static __attribute__((noinline)) void emit_triangle(const struct Screen *a,const
     if(f->tex==OCEAN_TOWER)bucket=hotel_bucket(bucket);
     if(f->tex==52 || (f->tex==253 && f->shade==125))bucket=BUCKETS-1;
     if((f->tex==253 && f->shade==124) || (f->tex>=60 && f->tex<64))bucket=BUCKETS-515+bound(bucket/6,0,510);
-    if(support_floor_face && (building_floor_z!= -32768 || f->tex==252 || f->tex==59 || f->tex==54)){
+    if(support_floor_face && (building_floor_z!= -32768 || terrain_contact_face(f))){
         if(bucket<vehicle_floor_bucket)bucket=vehicle_floor_bucket;
     }
     if(roster_drawing || traffic_mesh==2){
@@ -1256,7 +1259,7 @@ static void draw_mesh_faces(const struct Mesh *mesh,int ground,int chase,int fir
         // A long pavement face can span both sides of the player in depth.
         // Keep the support underfoot behind Tommy, including its clipped pieces.
         support_floor_face=building_floor_z!= -32768 ? below_car(mesh->points+ia,mesh->points+ib,mesh->points+ic) :
-            (f->tex==252 || f->tex==59 || f->tex==54) && supports_vehicle(mesh->points+ia,mesh->points+ib,mesh->points+ic);
+            terrain_contact_face(f) && supports_vehicle(mesh->points+ia,mesh->points+ib,mesh->points+ic);
         int single_sided=traffic_mesh==1 || mesh==&hero;
         if(in_front==3){
             unsigned sum=a->depth+b->depth+c->depth;

@@ -80,6 +80,9 @@ asphalt_ids=set(map(int,(world/"asphalt-ids.txt").read_text().split()))
 image_paths=json.loads((world/'city-images.json').read_text())
 edge_materials={slot:EDGE_ROWS[name] for i,slot in road_slots.items()
                if (name:=Path(image_paths[i]).stem) in EDGE_ROWS}
+# Pin the inner edge of the concrete curb to its actual position at junctions.
+concrete_edges={slot:(0,(0,57)) for i,slot in road_slots.items()
+                if Path(image_paths[i]).stem=="kbpavement_testconc"}
 median_surface={i for i,path in enumerate(image_paths) if Path(path).stem in {"bow_church_grass_gen","bow_church_dirt_to_wall"}}
 club_paving={i for i,path in enumerate(image_paths) if Path(path).parts[-2:] in {("od_clubout","stones256.png"),("od_clubout","brickred2.png")}}
 # Building-owned courtyard faces can be absent from the reduced terrain mesh.
@@ -121,6 +124,18 @@ alley_concrete=[i for i,path in enumerate(image_paths) if Path(path).stem.starts
 pavement=[i for i,path in enumerate(image_paths) if Path(path).parts[-2:]==("generic","kbpavement_testconc.png")]
 alley_mouth=(mesh[:,:,0].min(1)<240)&(mesh[:,:,0].max(1)>231)&(mesh[:,:,1].min(1)<740)&(mesh[:,:,1].max(1)>732)
 alley=mesh[np_array.isin(images,alley_concrete) | (alley_mouth & np_array.isin(images,pavement))]
+# Match the Washington shop block’s shared alley pavement by material and elevation.
+junction_ids=[i for i in alley_concrete if Path(image_paths[i]).parent.name=="washlandb"]
+junctions=mesh[np_array.isin(images,junction_ids)]
+alley_index=STRtree([Polygon(tri[:,:2]) for tri in junctions])
+alley_grade=junctions[:,:,2].mean(axis=1)
+def at_alley(points,cell):
+    tri=np_array.asarray(points)/64
+    outline=Polygon(tri[:,:2]+np_array.asarray(cell)*64)
+    if outline.area<.01:return False
+    hits=alley_index.query(outline,predicate="dwithin",distance=.25)
+    return np_array.any(np_array.abs(alley_grade[hits]-tri[:,2].mean())<.35)
+
 for faces,material,winding in [(pool,262,-1),(alley,259,1)]:
     for tri in faces:
         normal=np_array.cross(tri[1]-tri[0],tri[2]-tri[0])
@@ -155,6 +170,10 @@ for face_id in np_array.flatnonzero(ped_faces):
             pedestrian_support[cx,cy].extend(struct.pack('<9hH',*values,254))
             if vehicle_ramps[face_id]:courtyard_support[cx,cy].extend(struct.pack('<9hH',*values,264))
 entrance_steps={i for i,path in enumerate(image_paths) if Path(path).parts[-2:]==('wash_hosp','concretebigb2_256128.png')}
+# A metre-wide sloping grass shoulder needs only one colour on the PS1.
+# Keep the textured cap, original curb profile and wheel-contact triangles.
+median_colors={i:Image.open(image_paths[i]).convert("RGB").resize((1,1),Image.Resampling.BOX).getpixel((0,0))
+               for i in median_surface}
 median_base={i for i,path in enumerate(image_paths) if Path(path).stem=='dockpave_256'}
 bridge_masonry={i for i,path in enumerate(image_paths) if terrain_masonry(path)}
 dock_walls={i for i,path in enumerate(image_paths) if Path(path).stem.startswith("dockwall")}
@@ -438,6 +457,9 @@ with (world/'city-material.raw').open('rb') as material_file, mmap.mmap(material
                     faces.extend(struct.pack('<3H8B',a,b,c,*atlas[off+1:off+7],58,(slot-32)|128))
                     continue
                 if (mountable or image_id in median_surface) and max(pts[k][2] for k in (a,b,c))-min(pts[k][2] for k in (a,b,c))>5:
+                    if image_id in median_surface:
+                        faces.extend(struct.pack('<3H8B',a,b,c,*median_colors[image_id],0,0,0,253,121))
+                        continue
                     # A raised curb has a visible side between road and lawn.
                     faces.extend(struct.pack('<3H8B',a,b,c,*atlas[off+1:off+7],58,slot-32))
                     continue
@@ -574,6 +596,13 @@ with (world/'city-material.raw').open('rb') as material_file, mmap.mmap(material
         faces.extend(b''.join(exposed_backing(faces,vertices,fill_faces,bool(wet_walls))))
         faces,vertices=pavement_cover.split(faces,vertices,cell,concrete_slots)
         faces,vertices=anchor_road_edges(faces,vertices,edge_materials)
+        # Optional curb splits must fit a small cell. Growing dense cells
+        # also grows the shared geometry pool in the console's 2 MiB RAM.
+        if len(faces)<512*14:
+            pinned,points=anchor_road_edges(faces,vertices,concrete_edges,
+                                          select=lambda tri:at_alley(tri,cell))
+            if len(pinned)<=512*14:
+                faces,vertices=pinned,points
         faces=group_faces(faces,list(struct.iter_unpack("<4h",vertices)))
         neon_start=0
         if cell in neon_cells:

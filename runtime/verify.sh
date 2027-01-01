@@ -37,7 +37,7 @@ export VC_CAR_VIEW=$(symbol car_view) VC_CHASSIS=$(symbol chassis_height) VC_SUS
 export VC_SETTLED_X=$(symbol settled_x) VC_SETTLED_Y=$(symbol settled_y)
 export VC_NOPOLICE=$(symbol police_disabled)
 export VC_ARRIVAL_BUFFERED=$(symbol arrival_buffered) VC_COMMAND_ARENA=$(symbol command_arena)
-for approach in patrol-pass patrol-ocean153 ambulance-ocean153 street-casualties start-road-rear northstar292 deco-west328 deco-west332 deco-north534 deco-north542 frontage-orbit749 ocean-grass94 ocean-lines15 ocean-lines83 ocean-lines83-reverse tides-approach42 pillar724 brown332 brown328 hospital-east hospital-west green166 green166-side quay988 jetty916 bridge775 pier938 skyline907 road-edge351 road-edge355 road-edge355-side verge475 truck-queue sidewalk344 alley-sidewall drive1086 pool-ramp769 lake-ramp1157 alley-jump736 median-traffic155 median-traffic284 alley382 alley356 alley-599 median-255 lane-294 grass-tyres grass-release grass-release-damaged grass887 bridge684 bridge-return club-approach ramp-drive hotel-wall-release highway-drive highway2363 north-stream-drive north2234 north2302 blue1956 stream2014 lod2559 bank2573 ramp2141 side1492 hotel1650 wall1664 club1184 alley1246 court1270 walk1304 canal994 canal999 sand-drive median-cross median306-ne median306-sw palm42-hit palm42-pass palm42-view packer-jump packer-moving walking-detail pull-driver pull-ped bridge-foot815 bridge-drive817 hospital-stairs station-stairs station-east-stairs station-wall-jump bumper-entry convertible-driver bridge-rail river573 river629 run-jump foliage-view arrival-fallback traffic-close starlite-curb starlite-approach bridge920 facade294 facade430 median242 median100 dock929 dock1040 wall1823 handbrake-wheels j-turn-left j-turn-right reverse-lock radar-compass gunshot-flee gunshot-death chase-orbit oncoming-contact wash435 street983 bridge636 low-turn moderate-turn tall-turn mule-turn-left pony-turn moonbeam-turn rumpo-turn burrito-turn grass-turn371 mall-sign374 mall-sidewalk374 washington-turn mule-speed infernus-speed patrol-view patrol-response patrol-contact ambulance-view ambulance-approach police-audio ambulance-audio wheel-loss wheel-scrape roster-dent aim-target weapon-aim street-583 sidewalk-311 dense-cell cell-return xa-drive-fx radio-road-boundary corner702 corner702-views radio-arrival xa-radio traffic-controls analog-skid power-corner-fwd power-corner-rwd power-corner-infernus power-corner-awd wheel-view ocean-sidewalk sidewalk-431 sidewalk-342 sidewalk-308 right left slow camera hotel north-palm south-palm palm-camera south-camera map stream north-wall player animation library night-drive city-drive city-curb beach storefront macalpin taxi title-idle mission-card movie-inspection campaign-brawl campaign-lawyer campaign-cortez street-races safehouse street-contact ped-light ped-heavy ped-hood combat bridge bridge-crossing ped-clearance reverse-lamps damage-effects road726 traffic-signal dakota districts site832 street33 median305 median308 sand119 shore319 tower697 airportbridge neon-ocean-day neon-ocean-night star-mid-west star-mid-east docks-mid roosevelt-mid star831 star807 star800 star794 lot299 lot335 ocean442 store426 girdbridge golfwood roosevelt dockspan golfnorth golfped golfisle northspan beachlink washapproach street-downtown street-airport street-vicepoint street-havana street-starfish street-viceport street-washington; do
+for approach in patrol-pass patrol-ocean153 ambulance-ocean153 street-casualties start-road-rear northstar281 northstar281-turn grass-median158 grass-median134 grass-median-drive northstar292 deco-west328 deco-west332 deco-north534 deco-north542 shop-orbit445 frontage-orbit749 ocean-grass94 ocean-lines15 ocean-lines83 ocean-lines83-reverse tides-approach42 pillar724 brown332 brown328 hospital-east hospital-west green166 green166-side quay988 jetty916 bridge775 pier938 skyline907 road-edge351 road-edge355 road-edge355-side verge475 truck-queue sidewalk344 alley-sidewall drive1086 pool-ramp769 lake-ramp1157 alley-jump736 median-traffic155 median-traffic284 alley382 alley356 alley-599 median-255 lane-294 grass-tyres grass-release grass-release-damaged grass887 bridge684 bridge-return club-approach ramp-drive hotel-wall-release highway-drive highway2363 north-stream-drive north2234 north2302 blue1956 stream2014 lod2559 bank2573 ramp2141 side1492 hotel1650 wall1664 club1184 alley1246 court1270 walk1304 canal994 canal999 sand-drive median-cross median306-ne median306-sw palm42-hit palm42-pass palm42-view packer-jump packer-moving walking-detail pull-driver pull-ped bridge-foot815 bridge-drive817 hospital-stairs station-stairs station-east-stairs station-wall-jump bumper-entry convertible-driver bridge-rail river573 river629 run-jump foliage-view arrival-fallback traffic-close starlite-curb starlite-approach bridge920 facade294 facade430 median242 median100 dock929 dock1040 wall1823 handbrake-wheels j-turn-left j-turn-right reverse-lock radar-compass gunshot-flee gunshot-death chase-orbit oncoming-contact wash435 street983 bridge636 low-turn moderate-turn tall-turn mule-turn-left pony-turn moonbeam-turn rumpo-turn burrito-turn grass-turn371 mall-sign374 mall-sidewalk374 washington-turn mule-speed infernus-speed patrol-view patrol-response patrol-contact ambulance-view ambulance-approach police-audio ambulance-audio wheel-loss wheel-scrape roster-dent aim-target weapon-aim street-583 sidewalk-311 dense-cell cell-return xa-drive-fx radio-road-boundary corner702 corner702-views radio-arrival xa-radio traffic-controls analog-skid power-corner-fwd power-corner-rwd power-corner-infernus power-corner-awd wheel-view ocean-sidewalk sidewalk-431 sidewalk-342 sidewalk-308 right left slow camera hotel north-palm south-palm palm-camera south-camera map stream north-wall player animation library night-drive city-drive city-curb beach storefront macalpin taxi title-idle mission-card movie-inspection campaign-brawl campaign-lawyer campaign-cortez street-races safehouse street-contact ped-light ped-heavy ped-hood combat bridge bridge-crossing ped-clearance reverse-lamps damage-effects road726 traffic-signal dakota districts site832 street33 median305 median308 sand119 shore319 tower697 airportbridge neon-ocean-day neon-ocean-night star-mid-west star-mid-east docks-mid roosevelt-mid star831 star807 star800 star794 lot299 lot335 ocean442 store426 girdbridge golfwood roosevelt dockspan golfnorth golfped golfisle northspan beachlink washapproach street-downtown street-airport street-vicepoint street-havana street-starfish street-viceport street-washington; do
     VC_CURB_TEST="$approach" replay > "$out/curb-$approach.log" 2>&1
     tail -1 "$out/curb-$approach.log"
 done
@@ -67,12 +67,37 @@ clear=sum(b>r+60 and g>r+35 for y in range(54,74) for x in range(56,150)
           for r,g,b in [image[3*(320*y+x):3*(320*y+x)+3]])
 assert clear>=1600, f'Northstar proxy covers the open street ({clear}/1880 sky pixels)'
 
+# Northstar also protruded from the eastern approach during a camera turn.
+for scene, left, right, minimum in [('northstar281',119,151,520),('northstar281-turn',180,205,400)]:
+    image=pixels(scene)
+    sky=sum(b>r+60 and g>r+35 for y in range(51,69) for x in range(left,right)
+            for r,g,b in [image[3*(320*y+x):3*(320*y+x)+3]])
+    assert sky>=minimum, f'{scene}: false wall beside frontage ({sky} sky pixels)'
+
+# Sample the rear glass and deck, then the grass strip behind the bumper.
+for scene in ('grass-median158','grass-median134','grass-median-drive'):
+    image=pixels(scene)
+    def grass(top,bottom):
+        return sum(g-b>13 and g>=r-5 for y in range(top,bottom) for x in range(146,180)
+                   for r,g,b in [image[3*(320*y+x):3*(320*y+x)+3]])
+    assert grass(127,148)<=3, f'{scene}: grass painted over car'
+    assert grass(177,195)>400, f'{scene}: median missing beneath car'
+
 # Both approaches look down a street between separate building wings.
 for scene in ('deco-west328','deco-west332','deco-north534','deco-north542'):
     image=pixels(scene)
     sky=sum(b>r+60 and g>r+35 for y in range(25,55) for x in range(110,160)
             for k in [3*(320*y+x)] for r,g,b in [image[k:k+3]])
     assert sky>=750, f'{scene}: skyline box blocks open street ({sky}/1500 sky pixels)'
+
+# Looking back from the shop awning used to fill the frame with its underside.
+# The light roof and body must stay visible throughout both passes.
+for turn in range(2):
+    image=pixels(f'shop445-{turn}-3584')
+    body=sum(min(r,g,b)>90 and max(r,g,b)-min(r,g,b)<25
+             for y in range(85,137) for x in range(115,202)
+             for r,g,b in [image[3*(320*y+x):3*(320*y+x)+3]])
+    assert body>=1400, f'Shop awning obscured car on turn {turn+1}'
 
 # During both camera turns the hotel fills this strip below the HUD.
 for turn in range(2):

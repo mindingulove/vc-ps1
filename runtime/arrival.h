@@ -65,7 +65,8 @@ static void arrival_tick(void){
                 if(size>sizeof(page_input) || !inflate_arrival((unsigned char*)page_input,size,src,length) || !publish_cell(slot,a,b))return;
             }else if(type==2){
                 if((unsigned)a>=BUILDING_SLOTS || (unsigned)b>=region_data[2])return;
-                struct BuildingPage *p=building_pages+a;p->valid=0;
+                struct BuildingPage *p=building_pages+a;
+                if(p->valid){p->valid=0;building_generation++;}
                 p->ref=((struct PageRef*)((unsigned char*)region_data+region_data[1]))[b];
                 if(p->ref.count>12 || size!=p->ref.count*2048u || !inflate_arrival((unsigned char*)page_input,size,src,length) || !publish_building_page(a))return;
             }else return;
