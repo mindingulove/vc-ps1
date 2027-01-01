@@ -203,6 +203,8 @@ Run `sh runtime/verify.sh mission-movie` to select New Game and play the complet
 
 Run `sh runtime/verify.sh moving-20` to check a 20 FPS average on both the hotel drive and the northern streaming route. The northern replay also checks that the street stays visible and the car stays grounded. Both tests count game frames against emulated VBlanks. Individual frames can take longer than 50 ms.
 
+Each building region starts with its directory and compressed facades in one consecutive CD read. The packer limits the record to the console’s staging buffer and skips oversized candidates so smaller nearby pages can still fit. The current city build reads at most 17 sectors per region entry. Fast-travel bundles fit the 72-sector command arena. The destination directory and ground load first. Nearby facades that fit arrive in the same read, and the normal stream supplies the rest.
+
 While driving, eligible buildings switch to simplified 3D meshes with textures baked from four side views and one roof view. The mesh keeps the building’s orientation as the camera turns. At greater distances selected buildings use textured skyline walls. The packer checks each proposed driving mesh against the source silhouette from five directions.
 
 Run `sh runtime/verify.sh moving-fps` to hold throttle through the hotel route. It measures rendered frames from local Y 140 m to 320 m, reports frame times with and without a city cell load completion, and fails below 23 FPS (43.5 ms per frame). A CD read may still be in progress across several frames.

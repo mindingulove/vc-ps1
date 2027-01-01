@@ -56,7 +56,8 @@ static void combat_cancel(void){
 static int clear_attack_path(int dx,int dy,int distance,int dz){
     for(int t=24;t<distance;t+=24){
         int x=run.player_x+dx*t/distance,y=run.player_y+dy*t/distance;
-        if(camera_obstacle(x,y,foot_height+75+dz*t/distance) || surface_at(x,y).kind==3 || traffic_at(x,y,0))return 0;
+        struct GroundSample ground=surface_at(x,y);
+        if(ground.kind==3 || camera_obstacle_on_surface(x,y,foot_height+75+dz*t/distance,ground) || traffic_at(x,y,0))return 0;
         if(abs(x-run.x)<70 && abs(y-run.y)<120 && abs(foot_height-(chassis_height-40))<70)return 0;
     }
     return 1;

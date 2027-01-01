@@ -1689,21 +1689,24 @@ int main(int argc,char **argv){
             continue;
         }
         if(aim_strafe && state.stream==3){
-            static int begin,last_x,last_y,last_heading,last_shots,walking_shots[2];
+            static int begin,last_x,last_y,last_heading,last_shots,walking_shots[2],start_vblanks;
             static double sideways[2];
             if(!begin){
+                int disabled=1;
+                memcpy(ram+(strtoul(getenv("VC_NOPOLICE"),NULL,16)&0x1fffff),&disabled,sizeof(disabled));
                 int pose[]={70*64,196*64,0,0};
                 memcpy(ram+address,pose,sizeof(pose));
                 begin=state.frames;
             }
             int t=state.frames-begin-50;
-            pressed=t==1?1u<<RETRO_DEVICE_ID_JOYPAD_X:t==5?1u<<RETRO_DEVICE_ID_JOYPAD_R2:0;
+            pressed=(t>=1 && t<=3)?1u<<RETRO_DEVICE_ID_JOYPAD_X:(t>=5 && t<=7)?1u<<RETRO_DEVICE_ID_JOYPAD_R2:0;
             if(t==10){
                 if(!state.on_foot || state.weapon!=1)return 1;
                 // Start clear of the car door so both directions are walkable.
                 int start[]={state.x,state.y+4*64,0};
                 memcpy(ram+address+offsetof(struct State,player_x),start,sizeof(start));
             }
+            if(t==12)start_vblanks=state.vblanks;
             if(t>=13 && t<=92){
                 int leg=t>=53;
                 double yaw=last_heading*(6.283185307179586/4096.0);
@@ -1721,7 +1724,25 @@ int main(int argc,char **argv){
             if(t==92){
                 printf("%s moved left %.2f m, right %.2f m and fired on %d/%d moving frames (left/right)\n",
                        variant,sideways[0]/64,sideways[1]/64,walking_shots[0],walking_shots[1]);
-                return sideways[0]<64 || sideways[1]<64 || !walking_shots[0] || !walking_shots[1];
+                printf("Armed strafe averaged %.2f FPS over 80 frames\n",80*av.timing.fps/(state.vblanks-start_vblanks));
+                if(sideways[0]<64 || sideways[1]<64 || !walking_shots[0] || !walking_shots[1])return 1;
+                if(!aim_stick)return 0;
+            }
+            if(aim_stick && t>=92){
+                // Sweep both pitch stops, first aiming, then in ordinary third person.
+                pressed=t<142?1u<<RETRO_DEVICE_ID_JOYPAD_R:0;
+                steer_x=0;
+                stick_y=(t<117 || (t>=142 && t<167))?-32767:32767;
+                if(t>93 && state.player_packets<4){
+                    printf("Player clipped at pitch %d (frame %d, %d packets)\n",state.orbit_pitch,t,state.player_packets);
+                    return 1;
+                }
+                if(t==116 || t==141 || t==166 || t==191){
+                    int target=t==116?520:t==141?-520:t==166?320:-100;
+                    printf("Pitch %d, player submitted %d packets\n",state.orbit_pitch,state.player_packets);
+                    if(state.orbit_pitch!=target)return 1;
+                    if(t==191)return 0;
+                }
             }
             continue;
         }
@@ -2320,7 +2341,7 @@ int main(int argc,char **argv){
             continue;
         }
         if(variant && !strcmp(variant,"traffic-close")){
-            static int start;
+            static int start,replacement,pending_frames;
             int x=8195,y=27514;
             pressed=0;
             if(state.frames==6){
@@ -2365,7 +2386,25 @@ int main(int argc,char **argv){
                 memcpy(&sprite,ram+(strtoul(getenv("VC_TRAFFIC_SPRITES"),NULL,16)&0x1fffff),sizeof(sprite));
                 printf("Traffic approach frame %d, visible %d, sprite %u, full %d\n",t,state.actor_mask&1,sprite&1,state.traffic_near&1);
                 if(!(state.actor_mask&1) || (sprite&1)!=(t==64) || (state.traffic_near&1)!=(t==92))return 1;
-                if(t==92)return 0;
+                if(t==92){
+                    replacement=id==1?2:1;
+                    unsigned requests=strtoul(getenv("VC_AMBIENT_REQUEST"),NULL,16)&0x1fffff;
+                    memcpy(ram+requests+sizeof(int),&replacement,sizeof(replacement));
+                }
+            }
+            if(t>92){
+                unsigned sprite;
+                memcpy(&sprite,ram+(strtoul(getenv("VC_TRAFFIC_SPRITES"),NULL,16)&0x1fffff),sizeof(sprite));
+                if(!(state.actor_mask&1) || (sprite&1)){
+                    printf("Nearby traffic lost its 3D mesh during CD handoff, frame %d, sprite %u\n",t,sprite&1);
+                    return 1;
+                }
+                if(id==replacement){
+                    printf("Near traffic stayed 3D through %d pending frames and loaded model %d\n",pending_frames,id);
+                    return !pending_frames;
+                }
+                pending_frames++;
+                if(t>=250)return 1;
             }
             continue;
         }

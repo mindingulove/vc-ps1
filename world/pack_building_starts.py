@@ -6,6 +6,7 @@ from pathlib import Path
 import sys
 import re
 import struct
+from functools import lru_cache
 
 import lz4.block
 
@@ -16,8 +17,21 @@ def define(name):
 
 xmin, ymin, width = map(define, ("X", "Y", "W"))
 regions = [(int(a), int(b)) for a,b in re.findall(r"\{(\d+),(\d+)\}", header)]
+# The first 12 sectors of page_input stay free to unpack one facade.
+city_limits = (out / "city_cd.h").read_text()
+city_sectors = int(re.search(r"#define CITY_SECTORS \((\d+)\)", city_limits)[1])
+read_sectors = max(city_sectors, 16) - 12
 new_index = []
+bundled = 0
 with (out/"BLDFAR.BIN").open("rb") as directory, (out/(sys.argv[1] if len(sys.argv)>1 else "BLDNEAR.BIN")).open("rb") as meshes, (out/"BLDSTART.BIN").open("wb") as dest:
+    @lru_cache(maxsize=512)
+    def pack_mesh(sector, count):
+        meshes.seek(sector * 2048)
+        data = meshes.read(count * 2048)
+        if len(data) != count * 2048:
+            raise ValueError(f"Truncated building page at sector {sector}")
+        return lz4.block.compress(data, mode="high_compression", compression=9, store_size=False)
+
     for i,(sector,count) in enumerate(regions):
         if not count:
             new_index.append((0,0))
@@ -41,23 +55,40 @@ with (out/"BLDFAR.BIN").open("rb") as directory, (out/(sys.argv[1] if len(sys.ar
                 candidate=min(range(n),key=score)
                 if candidate not in chosen:
                     chosen.append(candidate)
+        # A smaller index leaves room for more complete facades in the first read.
+        packed_index = lz4.block.compress(raw, mode="high_compression", compression=9, store_size=False)
+        if len(packed_index) < len(payload):
+            payload, compressed = packed_index, len(packed_index)
         record = bytearray(struct.pack("<II",size,compressed)+payload)
         record.extend(bytes(-len(record)%4))
-        record.extend(struct.pack("<I",len(chosen)))
+        count_offset = len(record)
+        record.extend(bytes(4))
+        if len(record) > read_sectors * 2048:
+            raise ValueError(f"Region {i} directory exceeds the runtime read buffer")
+        selected = set()
+
         for j in chosen:
-            meshes.seek(refs[j][0]*2048)
-            data = meshes.read(refs[j][-1]*2048)
-            packed = lz4.block.compress(data, store_size=False)
+            sector, sectors = refs[j][0], refs[j][-1]
+            if sector in selected or not 0 < sectors <= 12:
+                continue
+            packed = pack_mesh(sector, sectors)
+            if len(record) + 8 + ((len(packed)+3) & ~3) > read_sectors * 2048:
+                continue
             record.extend(struct.pack("<II",j,len(packed))+packed)
             record.extend(bytes(-len(record)%4))
+            selected.add(sector)
+
+        struct.pack_into("<I", record, count_offset, len(selected))
+        bundled += len(selected)
         start = dest.tell()//2048
         dest.write(record)
         dest.write(bytes(-len(record)%2048))
         new_index.append((start,dest.tell()//2048-start))
 assert all(s < 1<<24 and n < 256 for s,n in new_index)
 with (out/"building_start_index.h").open("w") as h:
+    h.write(f"#define BUILDING_START_READ_SECTORS {read_sectors}\n")
     h.write("static const struct RegionEntry building_starts[]={\n")
     for i in range(0,len(new_index),width):
         h.write(",".join("{%d,%d}" % entry for entry in new_index[i:i+width])+",\n")
     h.write("};\n")
-print("Largest building start read:",max(n for _,n in new_index),"sectors")
+print(f"Bundled {bundled} complete facades. Largest region read: {max(n for _,n in new_index)} sectors.")

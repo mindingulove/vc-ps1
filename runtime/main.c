@@ -183,6 +183,7 @@ static void orbit_camera(int edge,int aiming_gun){
         run.orbit_yaw=(run.orbit_yaw+mouse->x_mov*5)&4095;
         run.orbit_pitch=bound(run.orbit_pitch-mouse->y_mov*2,aiming_gun?-520:-100,aiming_gun?520:320);
     }
+    if(!aiming_gun)run.orbit_pitch=bound(run.orbit_pitch,-100,320);
     if(edge&PAD_R3)run.orbit_yaw=run.orbit_pitch=0;
 }
 
@@ -1675,6 +1676,8 @@ static void render_world_mesh(const struct Mesh *m,const MATRIX *view,const stru
         if(building->facade_sort)fine_depth=4000;
         else if(near_bridge_deck || building->hotel_detail)fine_depth=32*UNIT;
     }
+    const short *depth_axis=view->m[2];
+    int near_x=depth_axis[0]<0,near_y=depth_axis[1]<0,near_z=depth_axis[2]<0;
     int first_group=neon_only?terrain->neon_start/FACES_PER_GROUP:0;
     if(terrain && !night && terrain->neon_start>=0)
         groups=(terrain->neon_start+FACES_PER_GROUP-1)/FACES_PER_GROUP;
@@ -1704,7 +1707,9 @@ static void render_world_mesh(const struct Mesh *m,const MATRIX *view,const stru
             use_lod[g]=1;count=building->far_faces[g];
         }
         int min_z=view->t[2];
-        for(int k=0;k<3;k++)min_z+=(view->m[2][k]*b->axis[k][view->m[2][k]<0])>>12;
+        min_z+=(depth_axis[0]*b->axis[0][near_x])>>12;
+        min_z+=(depth_axis[1]*b->axis[1][near_y])>>12;
+        min_z+=(depth_axis[2]*b->axis[2][near_z])>>12;
         if(min_z>far_depth && count)use_lod[g]|=2;
         visible[g]=count;
         if(!count)continue;
@@ -2246,8 +2251,10 @@ int main(void) {
         if(run.speed<0)road_lead=-road_lead;
         int ground_id=map_open?-1:next_ground_cell(px,py,h,road_lead,run.on_foot?0:3*UNIT);
         int urgent_ground=ground_id>=0;
+        int nearby=nearby_roster_request(px,py);
+        if(nearby>=0 && urgent_ground && !detailed(px,py) && !cell_at(px>>12,py>>12))nearby=-1;
         int cold_region=new_region && !run.speed;
-        int building_turn=(!urgent_ground || cold_region) && roster_requested<0 && requested_action<0 && !map_open && !clip_open &&
+        int building_turn=(!urgent_ground || cold_region) && nearby<0 && roster_requested<0 && requested_action<0 && !map_open && !clip_open &&
                           arrival_requested<0 && !roster_reading && !building_reading;
         if(building_turn){
             // Interleave one visible facade with each terrain cell. The ground
@@ -2258,7 +2265,7 @@ int main(void) {
                 request_buildings(px,py,camera_heading,near_turn,rx,ry);
         }
         drive_checkpoint(12);
-        if(!urgent_ground || roster_reading)load_roster_car();
+        if(!urgent_ground || roster_reading || nearby>=0)load_roster_car(nearby);
         if(!roster_reading && !building_reading && arrival_requested<0)city_tick((building_turn && new_region && loading_slot>=0) || (!urgent_ground && !map_open && roster_requested>=0) || requested_action>=0 || clip_open || (map_open && has_arrivals && arrival_fallback!=destination),px,py,h,map_open,ground_id);
         if(!urgent_ground && roster_requested<0 && requested_action<0 && !clip_open && !map_open && !roster_reading && !building_reading && loading_slot<0)
             request_buildings(px,py,camera_heading,1,rx,ry);
@@ -2284,8 +2291,9 @@ int main(void) {
         else if(arrival_loaded>=0)arrival_loaded=arrival_buffered=-1;
         radio_tick(edge,map_open,urgent_ground);
         drive_checkpoint(22);
-        int overlap_drive=run.speed && !run.on_foot && !map_open && !trainer_menu && !clip_open;
-        if(!overlap_drive)begin_scene();
+        // Menus draw immediately. Gameplay can simulate input, physics and
+        // camera while the GPU is still consuming the previous command list.
+        if(map_open || trainer_menu)begin_scene();
         clock_tick((buttons&PAD_SELECT)?edge:0,frame);
         drive_checkpoint(14);
         if(map_open || trainer_menu || clip_open || !run.health)foot_tick=VSync(-1);
@@ -2337,7 +2345,11 @@ int main(void) {
                 if(aiming){
                     int x=run.player_x+(cam_c*28>>12),y=focus_y-(cam_s*28>>12);
                     if(camera_obstacle(x,y,foot_height+96)){x=run.player_x;y=focus_y;}
-                    place_camera(108,foot_height+96,x,y,foot_height+58);
+                    // Orbit the eye around the shoulder as the sight pitches up or down.
+                    // Rotating a stationary eye clips the torso against the near plane.
+                    int elevation=isin(run.orbit_pitch);
+                    int height=bound(96-(elevation*116>>12),24,192);
+                    place_camera(140+(abs(elevation)*32>>12),foot_height+height,x,y,foot_height+58);
                     pitch_s=isin(-run.orbit_pitch);pitch_c=icos(-run.orbit_pitch);
                 }else place_camera(225,foot_height+100+run.orbit_pitch/2,run.player_x,focus_y,foot_height+58);
             }else place_camera(distance,eye_height+chassis_height-40,run.x,focus_y,chassis_height);
@@ -2351,13 +2363,36 @@ int main(void) {
                 int extent=vehicle_half(run.vehicle_model,1)+vehicle_half(run.vehicle_model,0);
                 vehicle_floor_bucket=support_depth+(extent>>2)+8;
             }else vehicle_floor_bucket=support_depth+24;
-            if(overlap_drive){
-                diag_step(22,"WAIT GPU");
-                begin_scene();
-            }
+            diag_step(22,"WAIT GPU");
+            begin_scene();
             drive_checkpoint(16);
             used=0;
             view(0);
+            // Submit the player before scenery can fill the command buffer.
+            if(run.on_foot){
+                view_s=isin(heading-run.player_heading);view_c=icos(heading-run.player_heading);view(2);
+                last_actor=-1;
+                struct Mesh player={fight_pose(buttons),player_faces,COUNT(pose_vertex),COUNT(player_faces)};
+                int before=used;
+                // The pose is already skinned. Batch its vertices on the GTE;
+                // render_mesh retains the clipped path for near-plane crossings.
+                rigid_actor=1;
+                render_mesh(&player,0);
+                rigid_actor=0;
+                run.player_packets=used-before;
+                if(run.weapon && !clip_open && run.health){
+                    struct Mesh gun=weapon_meshes[run.weapon-1];
+                    struct Point moved[COUNT(chromegun_points)>COUNT(colt45_points)?COUNT(chromegun_points):COUNT(colt45_points)];
+                    struct Point hand=player.points[HAND_VERTEX];
+                    for(int i=0;i<gun.points_n;i++){
+                        struct Point p=gun.points[i];
+                        moved[i]=(struct Point){hand.x+p.x,hand.y+((arm_c*p.y-arm_s*p.z)>>12),hand.z+((arm_s*p.y+arm_c*p.z)>>12),0};
+                    }
+                    gun.points=moved;render_mesh(&gun,0);
+                }
+                view_s=isin(heading-run.heading);view_c=icos(heading-run.heading);
+                configure_view(&world_view);
+            }else run.player_packets=0;
             prepare_parked_ground(run.on_foot?run.player_x:run.x,focus_y);
             int frame_limit=packet_limit;
             // A stable first packet lets moving frames reuse the original car body.
@@ -2419,25 +2454,6 @@ int main(void) {
             }
             drive_checkpoint(18);
             draw_pools();
-            if(run.on_foot){
-                view_s=isin(heading-run.heading);view_c=icos(heading-run.heading);
-            }
-            if(run.on_foot){
-                view_s=isin(heading-run.player_heading);view_c=icos(heading-run.player_heading);view(2);
-                last_actor=-1;
-                struct Mesh player={fight_pose(buttons),player_faces,COUNT(pose_vertex),COUNT(player_faces)};
-                render_mesh(&player,0);
-                if(run.weapon && !clip_open && run.health){
-                    struct Mesh gun=weapon_meshes[run.weapon-1];
-                    struct Point moved[COUNT(chromegun_points)>COUNT(colt45_points)?COUNT(chromegun_points):COUNT(colt45_points)];
-                    struct Point hand=player.points[HAND_VERTEX];
-                    for(int i=0;i<gun.points_n;i++){
-                        struct Point p=gun.points[i];
-                        moved[i]=(struct Point){hand.x+p.x,hand.y+((arm_c*p.y-arm_s*p.z)>>12),hand.z+((arm_s*p.y+arm_c*p.z)>>12),0};
-                    }
-                    gun.points=moved;render_mesh(&gun,0);
-                }
-            }
             drive_checkpoint(19);
             int in_route=detailed(run.on_foot?run.player_x:run.x,focus_y);
             const char *label=in_route?(run.stage==1?"TURN BACK":"OCEAN DRIVE"):"VICE CITY";

@@ -504,12 +504,12 @@ static void street_people(void){
             int range=(!run.on_foot && abs(run.speed)>=12?32:45)-
                       ((previous_traffic&(1u<<i))?6:0);
             range*=UNIT;
-            if(pending>=0 || dx*dx+dy*dy>=range*range){
+            // While the replacement streams, its owner still has a resident 3D mesh.
+            if(dx*dx+dy*dy>=range*range && !beside_player(x-px,y-py,z,6*UNIT)){
                 int side=(dx*c-dy*s)>>12,forward=(dx*s+dy*c)>>12;
                 if(draw_traffic_sprite(owner,pending>=0?pending:handling_id(owner),side,forward)){
                     traffic_sprite_mask|=1u<<i;visible|=1<<i;continue;
                 }
-                if(pending>=0)continue;
             }
         }
         if(i>=2 && !fall && !punch_weight && m.t[2]>2*UNIT && fx_count<COUNT(fx_packets)){

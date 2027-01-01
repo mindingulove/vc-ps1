@@ -39,8 +39,12 @@ static int slot_at(int x,int y){
     return city_row_slots[row][col<0?col+3:col];
 }
 static struct CityCell *cell_at(int x,int y){
+    static struct CityCell *recent=city_cells;
+    // The slot can be republished after travel, so validate its current coordinates.
+    if(recent->valid && recent->x==x && recent->y==y)return recent;
     struct CityCell *c=city_cells+slot_at(x,y);
-    return c->valid && c->x==x && c->y==y?c:0;
+    if(!c->valid || c->x!=x || c->y!=y)return 0;
+    recent=c;return c;
 }
 static int detailed(int x,int y){
     if(y< -38*UNIT || y>130*UNIT)return 0;

@@ -8,6 +8,8 @@ import lz4.block as lz
 import re,math,struct
 from city_visibility import prepare_cell
 out=Path(__file__).resolve().parents[1]/'build/disc'
+# Whole sectors available in the runtime's command arena during map travel.
+ARRIVAL_READ_SECTORS = 72
 def index(file,prefix):
     s=(out/file).read_text()
     def val(k):return int(re.search(r'#define '+prefix+'_'+k+r'\s+\(?(-?\d+)',s)[1])
@@ -18,6 +20,7 @@ city=index('city_index.h','CITY');regs=index('building_index.h','REGION')
 dest=re.findall(r'\{"[^"]+",(-?\d+),(-?\d+),(\d+),-?\d+\}',(out/'destinations.h').read_text())
 def read(f,loc):sec,n=loc;f.seek(sec*2048);return f.read(n*2048)
 with (out/'CITY.BIN').open('rb') as c,(out/'BLDFAR.BIN').open('rb') as f,(out/(sys.argv[1] if len(sys.argv)>1 else "BLDNEAR.BIN")).open('rb') as n,(out/'ARRIVALS.BIN').open('wb') as bank,(out/'arrivals.h').open('w') as hdr:
+    print(f'#define ARRIVAL_READ_SECTORS {ARRIVAL_READ_SECTORS}',file=hdr)
     print('static const struct RegionEntry arrivals[]={',file=hdr)
     for xx,yy,hh in dest:
         x,y,h=int(xx)/64,int(yy)/64,int(hh)*math.tau/4096
@@ -35,13 +38,21 @@ with (out/'CITY.BIN').open('rb') as c,(out/'BLDFAR.BIN').open('rb') as f,(out/(s
             front=(ox-x)*math.sin(h)+(oy-y)*math.cos(h)
             refs.append((dx*dx+dy*dy+(800 if front< -5 else 0),sec,count,i))
         for k,(_,sec,count,i) in enumerate(sorted(refs)[:10]):items.append((2,k,i,0,read(n,(sec,count))))
-        record=bytearray(struct.pack('<I',len(items)))
+        record=bytearray(4)
+        included=0
         for kind,a,b,_,raw in items:
             packed=lz.compress(raw,mode='high_compression',store_size=False)
+            entry_size=20+((len(packed)+3)&~3)
+            if len(record)+entry_size>ARRIVAL_READ_SECTORS*2048:
+                if kind==0 or (kind==1 and (a,b)==(tx,ty)):
+                    raise ValueError(f'Destination {tx},{ty} exceeds the arrival buffer')
+                continue
             record.extend(struct.pack('<IiiII',kind,a,b,len(raw),len(packed))+packed);record.extend(bytes(-len(record)%4))
+            included+=1
+        struct.pack_into('<I',record,0,included)
         sector=bank.tell()//2048;bank.write(record);bank.write(bytes(-len(record)%2048))
         ns=(len(record)+2047)//2048
         assert sector < 1<<24 and ns < 256
         print('{%d,%d},'%(sector,ns),file=hdr)
-        print('arrival',xx,yy,len(items),ns,'sectors')
+        print('arrival',xx,yy,included,ns,'sectors')
     print('};',file=hdr)

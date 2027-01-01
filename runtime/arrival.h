@@ -1,4 +1,5 @@
 #include "arrivals.h"
+_Static_assert(ARRIVAL_READ_SECTORS * 2048u <= sizeof(command_arena), "Arrival pack exceeds CD read buffer");
 static CdlFILE arrival_file;
 static int has_arrivals,arrival_requested=-1,arrival_loaded=-1,arrival_buffered=-1;
 static int arrival_fallback=-1;

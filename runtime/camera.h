@@ -17,10 +17,13 @@ static int camera_grid_obstacle(int x, int y, int z) {
   return 0;
 }
 
-static int camera_obstacle(int x,int y,int z){
-    struct GroundSample ground=surface_at(x,y);
+static int camera_obstacle_on_surface(int x,int y,int z,struct GroundSample ground){
     if(ground.kind && z<ground.height+16)return CAMERA_GROUND;
     return camera_grid_obstacle(x,y,z);
+}
+
+static int camera_obstacle(int x,int y,int z){
+    return camera_obstacle_on_surface(x,y,z,surface_at(x,y));
 }
 
 // Skip the fine ray march only when the entire segment clears both the

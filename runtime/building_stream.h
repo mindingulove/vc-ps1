@@ -27,6 +27,7 @@ static int read_page,building_available,selection_set;
 // Decode starter meshes in the first 12 sectors. Keep the directory and
 // compressed starters in the unused tail, separate from live GPU packets.
 #define REGION_READ_SECTORS (sizeof(page_input)/2048-12)
+_Static_assert(BUILDING_START_READ_SECTORS==REGION_READ_SECTORS,"repack building starters for this city buffer");
 _Static_assert(REGION_READ_SECTORS>=REGION_SECTORS,"region directory fits");
 static uint32_t *const region_pending=page_input+12*512;
 static int inflate_arrival(unsigned char*,unsigned,const unsigned char*,unsigned);

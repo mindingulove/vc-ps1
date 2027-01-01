@@ -56,12 +56,28 @@ static int dent_imported(int owner,int cx,int cy,int cz,int dx,int dy,int depth,
     return changed;
 }
 
-static void load_roster_car(void){
+// A close car gets the next free read once the ground under the player is ready.
+static int nearby_roster_request(int x,int y){
+    int nearest=-1,best=45*UNIT*45*UNIT;
+    for(int i=0;i<2;i++){
+        int owner=traffic_models[i];
+        const struct TrafficHull *car=traffic_hulls+i;
+        if(ambient_request[owner]<0 || !car->active)continue;
+        int dx=car->x-x,dy=car->y-y;
+        if(abs(dx)>45*UNIT || abs(dy)>45*UNIT)continue;
+        int distance=dx*dx+dy*dy;
+        if(distance<best){best=distance;nearest=owner;}
+    }
+    return nearest;
+}
+
+static void load_roster_car(int nearby){
     static int pending_owner,pending_id,was_player;
     if(!roster_reading && (building_reading || loading_slot>=0 || arrival_requested>=0 ||
        requested_action>=0 || run.stream==NORTH_READING || map_open || clip_open))return;
     int owner=run.vehicle_model,id=roster_requested;
     if(roster_reading){owner=pending_owner;id=pending_id;}
+    else if(id<0 && nearby>=0){owner=nearby;id=ambient_request[owner];}
     else if(id<0){
         for(int i=0;i<2;i++){
             owner=traffic_models[i];id=ambient_request[owner];
