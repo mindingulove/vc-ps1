@@ -146,7 +146,17 @@ static __attribute__((noreturn)) void diag_report(const char *reason) {
 // while the finished back buffer waits for vertical blank.
 static volatile int pending_display_y=-1;
 static unsigned presentation_tick;
+static int read_buttons(void);
+static volatile unsigned char preview_select_count,preview_play_count;
 static void diag_vblank(void) {
+    // Preserve brief catalog button presses between slow gameplay frames.
+    static unsigned short previous;
+    unsigned short held=read_buttons(),pressed=held & ~previous;
+    previous=held;
+    if(!(held&(PAD_L1|PAD_L2))){
+        if(pressed&PAD_SELECT)preview_select_count++;
+        if(pressed&PAD_CROSS)preview_play_count++;
+    }
     if(timing_enabled)timing_samples[timing_write++ & 127]=diag.step;
     if(presentation_tick<2)presentation_tick++;
     // The flip can become eligible during simulation or streaming. Use the

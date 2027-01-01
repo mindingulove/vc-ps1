@@ -27,6 +27,8 @@ static bool env(unsigned cmd, void *data) {
         struct retro_variable *option=data;
         if(!strcmp(option->key,"pcsx_rearmed_memcard1"))option->value="libretro";
         else if(!strcmp(option->key,"pcsx_rearmed_memcard2"))option->value="disabled";
+        else if(!strcmp(option->key,"beetle_psx_cd_fastload"))option->value="2x(native)";
+        else if(!strcmp(option->key,"beetle_psx_cd_access_method"))option->value="sync";
         else return false;
         return true;
     }
@@ -35,7 +37,7 @@ static bool env(unsigned cmd, void *data) {
         for(unsigned i=0;i<info[0].num_types;i++){
             const struct retro_controller_description *d=info[0].types+i;
             if(!d->desc)continue;
-            if(!strcasecmp(d->desc,"analog"))analog_device=d->id;
+            if(!strcasecmp(d->desc,"analog") || !strcasecmp(d->desc,"DualShock"))analog_device=d->id;
             if(!strcasecmp(d->desc,"mouse"))mouse_device=d->id;
         }
         return true;
@@ -2893,15 +2895,16 @@ int main(int argc,char **argv){
             int f=state.frames;
             pressed=0;
             if(f==5)pressed=1u<<RETRO_DEVICE_ID_JOYPAD_X;
-            if(f==8 || f==88)pressed=1u<<RETRO_DEVICE_ID_JOYPAD_SELECT;
-            if(f==12)pressed=1u<<RETRO_DEVICE_ID_JOYPAD_DOWN;
-            if(f==15)pressed=1u<<RETRO_DEVICE_ID_JOYPAD_B;
+            if(f==8 || f==84)pressed=1u<<RETRO_DEVICE_ID_JOYPAD_SELECT;
+            if(f>=12 && f<=14)pressed=1u<<RETRO_DEVICE_ID_JOYPAD_DOWN;
+            if(f==17)pressed=1u<<RETRO_DEVICE_ID_JOYPAD_B;
             if(f==30 || f==46){
                 if(!state.clip_preview)return 1;
                 snapshot=f==30?"build/disc/clip-a.ppm":"build/disc/clip-b.ppm";want_capture=1;
             }
-            if(f==90 || f==93)pressed=(1u<<RETRO_DEVICE_ID_JOYPAD_L2)|(1u<<RETRO_DEVICE_ID_JOYPAD_SELECT);
-            if(f==99){
+            if(f>=90 && f<=100)pressed=1u<<RETRO_DEVICE_ID_JOYPAD_SELECT;
+            if((f>=90 && f<=92) || (f>=97 && f<=100))pressed|=1u<<RETRO_DEVICE_ID_JOYPAD_L2;
+            if(f==105){
                 printf("Midnight %d, lamps on screen %d, exited preview %d\n",state.clock_minute,state.lamps_visible,!state.clip_preview);
                 if(state.clock_minute>60 || !state.lamps_visible || state.clip_preview)return 1;
                 snapshot="build/disc/night.ppm";want_capture=1;

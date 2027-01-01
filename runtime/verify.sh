@@ -22,6 +22,16 @@ export VC_IMPACT=$(symbol impacted_cars) VC_PED_BODY=$(symbol ped_bodies) VC_TRA
 export VC_TRAFFIC_SPRITES=$(symbol traffic_sprite_mask)
 export VC_AMBIENT_REQUEST=$(symbol ambient_request)
 export VC_CRASH_DAMAGE=$(symbol crash_damage) VC_ROSTER_REQUEST=$(symbol roster_requested) VC_ROSTER_IDS=$(symbol roster_ids) VC_SIREN=$(symbol player_siren)
+if [ "${1:-}" = console-replay ]; then
+    export VC_NOPOLICE=$(symbol police_disabled)
+    export VC_PRESENTATION_TICK=$(symbol presentation_tick)
+    export VC_MAP_STATS=$(symbol map_frame_stats) VC_MAP_PHASE=$(symbol map_phase_stats)
+    for scene in mission-movie aim-strafe-pad aim-strafe-stick city-drive north-stream-drive traffic-close library slow-map-report; do
+        echo "Replaying $scene"
+        VC_CURB_TEST="$scene" replay
+    done
+    exit
+fi
 if [ "${1:-}" = slow-map-report ]; then
     export VC_PRESENTATION_TICK=$(symbol presentation_tick)
     export VC_MAP_STATS=$(symbol map_frame_stats) VC_MAP_PHASE=$(symbol map_phase_stats)

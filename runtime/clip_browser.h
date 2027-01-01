@@ -19,7 +19,14 @@ static void clip_init(void){
     pose_available=CdSearchFile(&pose_file,"\\POSES.BIN;1")!=0;
     while(clip_index<(int)COUNT(clips)-1 && !clips[clip_index].frames)clip_index++;
 }
-static void clip_input(int edge){
+static __attribute__((noinline)) void clip_input(int edge,int enabled){
+    static unsigned char last_select,last_play;
+    unsigned char select=preview_select_count,play=preview_play_count;
+    edge &= ~(PAD_SELECT|PAD_CROSS);
+    if(select!=last_select)edge|=PAD_SELECT;
+    if(play!=last_play)edge|=PAD_CROSS;
+    last_select=select;last_play=play;
+    if(!enabled)return;
     if(edge&PAD_SELECT){clip_open=!clip_open;clip_request=0;}
     if(!clip_open)return;
     int dir=!!(edge&(PAD_RIGHT|PAD_DOWN))-!!(edge&(PAD_LEFT|PAD_UP));

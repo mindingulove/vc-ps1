@@ -124,7 +124,7 @@ Tommy uses the installed game's player DFF and a 64×64 version of its skin. The
 
 The disc contains the 105 original IFP packages from the loose animation file and both retail IMG archives. The catalog preserves all 781 clip entries and 5,480,945 source keys, indexed by package, clip and track. To extract one standalone IFP, pass its zero-based clip index to `python3 runtime/import_animations.py extract build/disc INDEX output.ifp`.
 
-On foot, press Start for the animation catalog. Left or Right selects a clip, Up or Down changes packages, Cross loads the selected Tommy preview from CD, and Start closes the catalog. The 342 compatible previews use up to 16 baked poses per clip. The original animation data retains full temporal resolution. Cutscene rigs and props require their corresponding scene players.
+On foot, press Select for the animation catalog. Left or Right selects a clip, Up or Down changes packages, Cross loads the selected Tommy preview from CD, and Select closes the catalog. The 342 compatible previews use up to 16 baked poses per clip. The original animation data retains full temporal resolution. Cutscene rigs and props require their corresponding scene players.
 
 The clock advances one game minute per real second. Hold Select and tap L2 to advance six hours (keyboard: hold V and tap Q). Hold Select and tap L1 to cycle the seven imported timecycle tables (keyboard: hold V and tap Left Alt or Option). Sky and ambient shading interpolate between hourly entries. The renderer selects nearby exterior lights from the citywide retail placements. Traffic signals cycle at intersections, and cars use the headlight and taillight positions in their original models. Braking at speed produces tyre smoke, and a fresh dent emits impact sparks. The complete particle configuration and texture dictionary are on disc. Smoke, skid marks, explosions and blood pools use untextured primitives. Only the corona sprite is needed from the particle dictionary for lights.
 
@@ -200,6 +200,8 @@ uv run --script runtime/check_transmission.py
 With existing imported assets, run `uv run --script world/pack_city.py` before `sh runtime/build.sh` to rebuild the grass medians and sidewalk junctions. The city packer preserves the textured lawn and wheel-contact surfaces, and uses flat shading for the sloped grass edges.
 
 Run `sh runtime/verify.sh mission-movie` to select New Game and play the complete opening without pressing skip. The replay checks the decoded picture, dialogue level, and transition to the second cutscene. To repeat this test with Beetle PSX, set `VC_TEST_CORE` to the absolute path of its libretro library.
+
+To test a rebuilt disc before burning, set `VC_TEST_CORE` to your Beetle PSX libretro library and run `sh runtime/verify.sh console-replay`. It boots the local CUE with native 2× CD timing, plays the opening, then tests digital and analog strafing, driving, traffic model loading, animation selection, and the map report. The driving and strafing replays measure gameplay as it runs. Only the map-report replay forces a slowdown to check the readout.
 
 Run `sh runtime/verify.sh moving-20` to check a 20 FPS average on both the hotel drive and the northern streaming route. The northern replay also checks that the street stays visible and the car stays grounded. Both tests count game frames against emulated VBlanks. Individual frames can take longer than 50 ms.
 

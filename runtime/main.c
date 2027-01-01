@@ -1123,6 +1123,20 @@ static __attribute__((noinline)) void draw_rigid_faces(const struct Mesh *m,cons
         }
     }
 }
+// The resident player skin has one opaque material. Its pose changes every frame,
+// but the texture and lighting are shared by all the submitted triangles.
+static void draw_player_skin(const struct Mesh *mesh){
+    struct RigidStyle style=rigid_styles[player_faces[0].tex];
+    int color=player_faces[0].shade*street_shade>>7;
+    for(int i=0;i<mesh->faces_n && used<packet_limit;i++){
+        const struct Face *f=mesh->faces+i;
+        const struct Screen *a=screen+f->ids[0],*b=screen+f->ids[1],*c=screen+f->ids[2];
+        if(outside_view(a,b,c))continue;
+        int z=face_bucket(a->depth+b->depth+c->depth);
+        textured_uv(packets+used++,z,a,b,c,f->uv,style,color,0,0);
+    }
+}
+
 static const struct FaceGroup *traffic_groups;
 static int traffic_group_count,traffic_eye[3];
 static inline __attribute__((always_inline)) void draw_rigid_groups(const struct Mesh *mesh,const unsigned short *indices,const struct FaceGroup *g,int n,int x,int y,int z,int allowance,int detailed_car){
@@ -1165,6 +1179,21 @@ static int projected_depth_safe(const struct Screen *points,int count,int near){
            p->x< -340 || p->x>680 || p->y< -135 || p->y>374)return 0;
     }
     return 1;
+}
+
+// Batch projection clamps depths behind the eye to zero. The viewport test is
+// safe only when every point is in front of the GTE divide-saturation range.
+static int projection_invisible(const struct Screen *p,int count){
+    int max_z=0,all_front=1,left=1,right=1,above=1,below=1;
+    for(int i=0;i<count;i++){
+        int z=p[i].depth;
+        if(z>max_z)max_z=z;
+        all_front&=z>=NEAR_PLANE;
+        left&=p[i].x< -2;right&=p[i].x>=322;
+        above&=p[i].y< -2;below&=p[i].y>=242;
+        if(max_z>=NEAR_PLANE && (!all_front || !(left|right|above|below)))return 0;
+    }
+    return max_z<NEAR_PLANE || (all_front && (left|right|above|below));
 }
 
 static int car_bounds_safe(void){
@@ -1450,7 +1479,8 @@ static void render_mesh(const struct Mesh *mesh,int ground) {
         else transform(mesh->points,screen,mesh->points_n);
         if(!quick)break;
         if(bounded || projected_depth_safe(screen,mesh->points_n,rigid_roster && !lower_detail?800:NEAR_PLANE)){
-            if(rigid_roster)draw_rigid_faces(mesh,0,face_count,0,0,2);
+            if(mesh->faces==player_faces)draw_player_skin(mesh);
+            else if(rigid_roster)draw_rigid_faces(mesh,0,face_count,0,0,2);
             else if(chase)draw_rigid_groups(mesh,rear_faces,rear_groups,COUNT(rear_groups),0,-resolved_distance,eye_height-chassis_height,40,0);
             else if(full_car){
                 if(run.dented)draw_rigid_faces(mesh,0,face_count,1,0,0);
@@ -1459,6 +1489,7 @@ static void render_mesh(const struct Mesh *mesh,int ground) {
             else draw_rigid_faces(mesh,0,face_count,0,ground,0);
             return;
         }
+        if(projection_invisible(screen,mesh->points_n))return;
         quick=0;
     }
     draw_mesh_faces(mesh,ground,chase,0,face_count,0);
@@ -2229,6 +2260,7 @@ int main(void) {
             timing_enabled=0;
             play_story_movies(&frame);
             last_buttons=read_buttons();
+            clip_input(0,0);
             previous=0;
             sample_start=sample_frames=fps=0;
         }
@@ -2283,7 +2315,7 @@ int main(void) {
         int menu_was_open=trainer_menu;trainer_input(buttons,edge);
         if(menu_was_open || trainer_menu){map_previous=buttons;buttons=edge=0;}
         if((!emergency_vehicle(roster_id) || (buttons&PAD_L2)) && !map_open && !run.on_foot && (edge&PAD_L3))roster_requested=(roster_id+1)%COUNT(car_index);
-        if(run.on_foot && !map_open && !(buttons&(PAD_L1|PAD_L2)))clip_input(edge);
+        clip_input(edge,run.on_foot && !map_open && !menu_was_open && !trainer_menu && !(buttons&(PAD_L1|PAD_L2)));
         int was_map_open=map_open;
         if(!clip_open && !trainer_menu && !menu_was_open)map_input(buttons);
         if(map_open && !was_map_open){
