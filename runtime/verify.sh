@@ -2,14 +2,15 @@
 set -eu
 cd "$(dirname "$0")/.."
 out=build/disc
-cc -I.deps runtime/test_disc.c .deps/pcsx_rearmed_libretro.dylib -o "$out/test_disc"
+core=${VC_TEST_CORE:-"$PWD/.deps/pcsx_rearmed_libretro.dylib"}
+cc -I.deps runtime/test_disc.c "$core" -o "$out/test_disc"
 symbols=$(/opt/homebrew/opt/llvm/bin/llvm-nm "$out/ocean.elf")
 state=$(echo "$symbols" | awk '$3=="run"{print $1}')
 end=$(echo "$symbols" | awk '$3=="_end"{print $1}')
 symbol() { echo "$symbols" | awk -v name="$1" '$3==name {print $1}'; }
 count=$(/opt/homebrew/opt/llvm/bin/llvm-nm -S "$out/ocean.elf" | awk '$4=="dentable"{print $2}')
 replay() {
-    DYLD_LIBRARY_PATH="$PWD/.deps" "$out/test_disc" "$PWD/$out/ocean.cue" "$out/drive.ppm" "$state" "$end" "$(symbol body_points)" "$(symbol car_points)" "$(symbol dentable)" "$count"
+    DYLD_LIBRARY_PATH="$(dirname "$core"):$PWD/.deps" "$out/test_disc" "$PWD/$out/ocean.cue" "$out/drive.ppm" "$state" "$end" "$(symbol body_points)" "$(symbol car_points)" "$(symbol dentable)" "$count"
 }
 export VC_RACE_POINT=$(symbol race_point) VC_RACE_INDEX=$(symbol race_index) VC_RACE_GATES=$(symbol race_points)
 export VC_CLOCK=$(symbol minute_of_day) VC_PACKET_LIMIT=$(symbol packet_limit)
@@ -21,6 +22,10 @@ export VC_IMPACT=$(symbol impacted_cars) VC_PED_BODY=$(symbol ped_bodies) VC_TRA
 export VC_TRAFFIC_SPRITES=$(symbol traffic_sprite_mask)
 export VC_AMBIENT_REQUEST=$(symbol ambient_request)
 export VC_CRASH_DAMAGE=$(symbol crash_damage) VC_ROSTER_REQUEST=$(symbol roster_requested) VC_ROSTER_IDS=$(symbol roster_ids) VC_SIREN=$(symbol player_siren)
+if [ "${1:-}" = mission-movie ]; then
+    VC_CURB_TEST=mission-movie replay
+    exit
+fi
 if [ "${1:-}" = moving-20 ]; then
     VC_CURB_TEST=city-drive VC_CHECK_MOVING_FPS=20 replay
     VC_CURB_TEST=north-stream-drive VC_CHECK_MOVING_FPS=20 replay

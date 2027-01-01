@@ -34,6 +34,7 @@ static bool env(unsigned cmd, void *data) {
         const struct retro_controller_info *info=data;
         for(unsigned i=0;i<info[0].num_types;i++){
             const struct retro_controller_description *d=info[0].types+i;
+            if(!d->desc)continue;
             if(!strcasecmp(d->desc,"analog"))analog_device=d->id;
             if(!strcasecmp(d->desc,"mouse"))mouse_device=d->id;
         }
@@ -53,9 +54,11 @@ static bool env(unsigned cmd, void *data) {
     }
 }
 static void video(const void *data,unsigned w,unsigned h,size_t pitch) {
-    if(data && inspect_frame && w==320 && h==240){
+    if(data && inspect_frame && w>=320 && h>=200){
         const unsigned char *picture=data;
         unsigned bytes=format==RETRO_PIXEL_FORMAT_XRGB8888?4:2;
+        // Some cores include horizontal overscan around the 320-pixel image.
+        picture+=(w-320)/2*bytes;
         int different=0;
         for(unsigned x=48;x<288;x+=16){
             int rows=0;
@@ -146,6 +149,8 @@ int main(int argc,char **argv){
     int contact_frame=0,contact_x=0,contact_y=0,max_advance=0;
     int min_boom=480, last_boom=480, shortened=0, cleared=0;
     int story_test=variant && !strcmp(variant,"mission-card");
+    int movie_boot=variant && !strcmp(variant,"mission-movie");
+    int opening_frames=0;
     int brawl=variant && !strcmp(variant,"campaign-brawl");
     int movies=variant && !strcmp(variant,"movie-inspection");
     int lawyer=variant && !strcmp(variant,"campaign-lawyer");
@@ -162,7 +167,7 @@ int main(int argc,char **argv){
             }
             if(story_test && !booted && menu_ticks==2){snapshot="build/disc/title-menu.ppm";want_capture=1;}
             if(story_test && state.card_result<0 && !booted)empty_checked=1;
-            int row=story_test?(booted || !empty_checked?2:0):1;
+            int row=movie_boot?0:story_test?(booted || !empty_checked?2:0):1;
             if(menu_ticks%6==2)pressed=1u<<(state.title_row==row?RETRO_DEVICE_ID_JOYPAD_B:RETRO_DEVICE_ID_JOYPAD_DOWN);
             else pressed=0;
             continue;
@@ -174,6 +179,21 @@ int main(int argc,char **argv){
                 return 0;
             }
             if(frame>2000)return 1;
+            continue;
+        }
+        if(movie_boot){
+            pressed=0;
+            if(state.story_movie==1){
+                if(state.story_movie_frame>opening_frames)opening_frames=state.story_movie_frame;
+                if(state.story_movie_frame==76)inspect_frame=1;
+                measure_story=state.story_movie_frame>=160;
+            }
+            if(state.story_movie==2 && state.story_movie_frame>=2){
+                printf("Opening played %d frames, image check %d, audio peak %d, next cutscene started\n",
+                       opening_frames,inspected_movies,story_peak);
+                return !(opening_frames>=559 && (inspected_movies&1) && story_peak>2000);
+            }
+            if(frame==8999){fprintf(stderr,"Opening stalled after %d frames\n",opening_frames);return 1;}
             continue;
         }
         if(movies && state.title_active==0){

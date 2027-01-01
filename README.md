@@ -198,6 +198,8 @@ uv run --script runtime/check_transmission.py
 
 With existing imported assets, run `uv run --script world/pack_city.py` before `sh runtime/build.sh` to rebuild the grass medians and sidewalk junctions. The city packer preserves the textured lawn and wheel-contact surfaces, and uses flat shading for the sloped grass edges.
 
+Run `sh runtime/verify.sh mission-movie` to select New Game and play the complete opening without pressing skip. The replay checks the decoded picture, dialogue level, and transition to the second cutscene. To repeat this test with Beetle PSX, set `VC_TEST_CORE` to the absolute path of its libretro library.
+
 Run `sh runtime/verify.sh moving-20` to check a 20 FPS average on both the hotel drive and the northern streaming route. The northern replay also checks that the street stays visible and the car stays grounded. Both tests count game frames against emulated VBlanks. Individual frames can take longer than 50 ms.
 
 While driving, eligible buildings switch to simplified 3D meshes with textures baked from four side views and one roof view. The mesh keeps the building’s orientation as the camera turns. At greater distances selected buildings use textured skyline walls. The packer checks each proposed driving mesh against the source silhouette from five directions.
