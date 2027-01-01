@@ -2284,7 +2284,16 @@ int main(void) {
         if(menu_was_open || trainer_menu){map_previous=buttons;buttons=edge=0;}
         if((!emergency_vehicle(roster_id) || (buttons&PAD_L2)) && !map_open && !run.on_foot && (edge&PAD_L3))roster_requested=(roster_id+1)%COUNT(car_index);
         if(run.on_foot && !map_open && !(buttons&(PAD_L1|PAD_L2)))clip_input(edge);
+        int was_map_open=map_open;
         if(!clip_open && !trainer_menu && !menu_was_open)map_input(buttons);
+        if(map_open && !was_map_open){
+            timing_enabled=0;
+            unsigned hits,samples;
+            const char *phase=sampled_phase(&hits,&samples);
+            if(fps)sprintf(map_frame_stats,"GAME FPS %u   CD ERRORS %d",fps,diag.errors);
+            else sprintf(map_frame_stats,"FPS PENDING   CD ERRORS %d",diag.errors);
+            sprintf(map_phase_stats,"%s  %u/%u",phase,hits,samples);
+        }
         if(clip_open){combat_cancel();cached_action=-1;}
         if(map_open)combat_cancel();
         if(map_open && !clip_open){arrival_tick();}

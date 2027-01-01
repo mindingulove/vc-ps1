@@ -125,6 +125,7 @@ int main(int argc,char **argv){
     int extras=getenv("VC_CURB_TEST") && !strcmp(getenv("VC_CURB_TEST"),"traffic-controls");
     int analog_skid=getenv("VC_CURB_TEST") && !strcmp(getenv("VC_CURB_TEST"),"analog-skid");
     const char *variant=getenv("VC_CURB_TEST");
+    int slow_map=variant && !strcmp(variant,"slow-map-report");
     int aim_stick=variant && !strcmp(variant,"aim-strafe-stick");
     int aim_strafe=aim_stick || (variant && !strcmp(variant,"aim-strafe-pad"));
     retro_set_controller_port_device(0,(extras || aim_stick || analog_skid || (getenv("VC_CURB_TEST") && strstr(getenv("VC_CURB_TEST"),"j-turn")))?analog_device:RETRO_DEVICE_JOYPAD);
@@ -161,6 +162,11 @@ int main(int argc,char **argv){
     for(frame=0;frame<(movies?18000:9000);frame++){
         retro_run();
         memcpy(&state,ram+address,sizeof(state));
+        // Delay presentation to one frame per ten refreshes on this replay only.
+        if(slow_map && state.frames>=3 && !state.map_active && frame%10!=0){
+            unsigned tick=strtoul(getenv("VC_PRESENTATION_TICK"),NULL,16)&0x1fffff;
+            memset(ram+tick,0,sizeof(unsigned));
+        }
         if(state.title_active==1 && state.frames==0){
             menu_ticks++;
             if(variant && !strcmp(variant,"title-idle") && menu_ticks<1100){
@@ -3129,6 +3135,20 @@ int main(int argc,char **argv){
                 printf("Stopped orbit held, forward recentered, turn lagged, reverse yaw %d/4096\n",state.orbit_yaw);
                 return abs(state.orbit_yaw-2048)>100;
             }
+            continue;
+        }
+        if(slow_map){
+            int f=state.frames;
+            pressed=(f>=30 && f<=32) || (f>=54 && f<=56) ? 1u<<RETRO_DEVICE_ID_JOYPAD_START : 0;
+            if(f==40 || f==52){
+                const char *stats=(const char *)ram+(strtoul(getenv("VC_MAP_STATS"),NULL,16)&0x1fffff);
+                const char *phase=(const char *)ram+(strtoul(getenv("VC_MAP_PHASE"),NULL,16)&0x1fffff);
+                int fps=0;
+                printf("Map frame %d: %.48s; %.48s\n",f,stats,phase);
+                if(!state.map_active || sscanf(stats,"GAME FPS %d",&fps)!=1 || fps<5 || fps>7 || !strchr(phase,'/') || strstr(phase,"NO FRAME"))return 1;
+                if(f==40){snapshot="build/disc/slow-map-report.ppm";want_capture=1;}
+            }
+            if(f==60)return state.map_active;
             continue;
         }
         if(variant && !strcmp(variant,"map")){

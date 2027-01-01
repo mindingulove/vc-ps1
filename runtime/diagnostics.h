@@ -81,7 +81,7 @@ static void report_values(int line, const char *label, unsigned a, unsigned b) {
     report_line(line,text);
 }
 
-static void report_timing(void) {
+static const char *sampled_phase(unsigned *hits,unsigned *samples) {
     unsigned counts[37]={0},total=0,hot=0;
     for(unsigned i=0;i<COUNT(timing_samples);i++){
         unsigned step=timing_samples[i];
@@ -96,7 +96,9 @@ static void report_timing(void) {
     if(hot==28)label="PROPS";
     if(hot==35)label="STREET ACTORS";
     if(hot==36)label="DISPLAY WAIT";
-    report_values(17,label,counts[hot],total);
+    *hits=counts[hot];
+    *samples=total;
+    return label;
 }
 
 static __attribute__((noreturn)) void diag_report(const char *reason) {
@@ -133,7 +135,9 @@ static __attribute__((noreturn)) void diag_report(const char *reason) {
     report_values(14,"WORLD X / Y",run.x,run.y);
     report_values(15,"CITY / BUILD PAGES",run.city_loads,run.building_pages);
     report_values(16,"HEAP / VRAM BYTES",run.heap_bytes,run.vram_bytes);
-    report_timing();
+    unsigned hits,samples;
+    const char *phase=sampled_phase(&hits,&samples);
+    report_values(17,phase,hits,samples);
     report_line(18,"TAKE A PHOTO THEN RESET");
     for (;;) {}
 }

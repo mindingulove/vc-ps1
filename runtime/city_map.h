@@ -1,6 +1,7 @@
 /* North-up road atlas registered to the hotel-local world coordinates. */
 static POLY_FT4 map_quads[64];
-static TILE map_background,map_destination,map_label,map_controls;
+static TILE map_background,map_destination,map_label,map_controls,map_performance;
+static char map_frame_stats[48],map_phase_stats[48];
 static POLY_F3 map_marker;
 static TILE story_marker,house_markers[COUNT(safehouses)];
 static int map_coord(int value,int axis){
@@ -214,6 +215,9 @@ static void road_view(int hud){
 static void draw_city_map(void){
     // The ordering table draws the last inserted primitive first.
     void *next=FntSort(order,hud_packets,6,6,travel_pending?"LOADING STREET":destinations[destination].name);
+    next=FntSort(order,next,6,188,map_frame_stats);
+    next=FntSort(order,next,6,201,map_phase_stats);
+    map_panel(&map_performance,3,185,310,28,28,28,28);
     FntSort(order,next,6,222,run.card_result>0?"GAME SAVED":run.card_result<0?"SAVE FAILED - CHECK CARD":map_zoom?"D-PAD PAN   X OVERVIEW   START BACK":"X ZOOM  R1 PLACE  SQ GO  O SAVE");
     map_panel(&map_label,3,3,6+8*strlen(travel_pending?"LOADING STREET":destinations[destination].name),13,28,28,28);
     map_panel(&map_controls,3,219,6+8*strlen(map_zoom?"D-PAD PAN   X OVERVIEW   START BACK":"X ZOOM  R1 PLACE  SQ GO  O SAVE"),14,28,28,28);
