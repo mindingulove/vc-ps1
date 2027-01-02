@@ -2791,6 +2791,37 @@ int main(int argc,char **argv){
             }
             continue;
         }
+        if(variant && !strcmp(variant,"bush-lod")){
+            // Six bearings across the Ocean Drive bushes, then approach the mesh.
+            static const int cameras[][3]={
+                {65,-55,0},{4,-20,683},{55,222,1365},{110,254,2048},
+                {126,52,2731},{126,-20,3413},{65,-4,0}
+            };
+            static unsigned seen,near;
+            static char shot[64];
+            int t=state.frames-6;
+            pressed=0;
+            if(t<0)continue;
+            int leg=t/90,tick=t%90;
+            if(leg==7){
+                printf("Bush sprite bearings %02x, close mesh %u\n",seen,near!=0);
+                return seen!=63 || !near;
+            }
+            if(tick<3){
+                int pose[]={cameras[leg][0]*64,cameras[leg][1]*64,cameras[leg][2],0};
+                memcpy(ram+address,pose,sizeof(pose));
+                memset(ram+address+offsetof(struct State,orbit_yaw),0,sizeof(int));
+            }
+            if(tick>=55){
+                if(leg<6)seen|=state.bush_views&(1u<<leg);
+                else near|=state.bush_views&64;
+            }
+            if(tick==80){
+                snprintf(shot,sizeof(shot),"build/disc/bush-view-%d.ppm",leg);
+                snapshot=shot;want_capture=1;
+            }
+            continue;
+        }
         if(variant && !strcmp(variant,"foliage-view")){
             pressed=0;
             if(state.frames==6){

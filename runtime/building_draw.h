@@ -400,8 +400,52 @@ static void draw_driving_shell(const struct Mesh *mesh){
         textured_uv(packets+used++,z,a,b,c,face->uv,style,street_shade,0,0);
     }
 }
+// Match the six orthographic bake directions. Rotate the quad continuously
+// toward the eye, retaining the footprint and height of the selected view.
+static int draw_bush_sprite(struct BuildingPage *p,const MATRIX *matrix,int slot){
+    static const short forward[6][2]={{0,128},{111,64},{111,-64},{0,-128},{-111,-64},{-111,64}};
+    int dx=p->ref.ox-(cam_x>>6),dy=p->ref.oy-(cam_y>>6);
+    int distance=root_int(dx*dx+dy*dy);
+    int height=abs((eye_height>>6)-p->ref.oz);
+    if(!distance || height*3>distance || used+2>packet_limit)return 0;
+    int view=0,best=dy*128;
+    for(int i=1;i<6;i++){
+        int score=dx*forward[i][0]+dy*forward[i][1];
+        if(score>best){view=i;best=score;}
+    }
+    int right_x=dy*4096/distance,right_y=-dx*4096/distance;
+    int left=p->bush.span[view][0],right=p->bush.span[view][1];
+    struct Point corners[4]={
+        {left*right_x>>12,left*right_y>>12,p->bush.top,0},
+        {right*right_x>>12,right*right_y>>12,p->bush.top,0},
+        {left*right_x>>12,left*right_y>>12,p->bush.bottom,0},
+        {right*right_x>>12,right*right_y>>12,p->bush.bottom,0}
+    };
+    configure_view(matrix);
+    project(corners,screen,4);
+    if(!projected_depth_safe(screen,4,NEAR_PLANE))return 0;
+    if(projection_invisible(screen,4))return 1;
+    // The two 64x32 atlas strips occupy adjacent VRAM rectangles.
+    int strip=slot*2+view/3;
+    int u=(strip%4)*64+(view%3)*21,v=128;
+    struct FxSprite *packet=(struct FxSprite*)(packets+used);
+    used+=2;
+    POLY_FT4 *q=&packet->quad;
+    setPolyFT4(q);setRGB0(q,street_shade,street_shade,street_shade);
+    setXY4(q,screen[0].x,screen[0].y,screen[1].x,screen[1].y,
+             screen[2].x,screen[2].y,screen[3].x,screen[3].y);
+    setUV4(q,u,v,u+20,v,u,v+31,u+20,v+31);
+    q->tpage=getTPage(0,0,512+64*(strip/4),128);
+    q->clut=getClut(512+16*slot,185);
+    int bucket=face_bucket(screen[0].depth+screen[1].depth+screen[2].depth);
+    if(bucket<BUCKETS/2){
+        submit_sprite(packet,bucket);
+        run.bush_views|=1u<<view;
+    }
+    return 1;
+}
 static void draw_buildings(void){
-    run.building_pages=run.backdrop=0;
+    run.building_pages=run.backdrop=run.bush_views=0;
     unsigned draw_mask[2]={0,0},coarse_mask=0,box_mask=0;
     int detail_cost[BUILDING_SLOTS]={0},dense_faces=0,dense_pages=0;
     int driving=run.on_foot?lower_detail:abs(run.speed)>=8;
@@ -414,6 +458,10 @@ static void draw_buildings(void){
         int eye=eye_height>>6,focus=(run.on_foot?foot_height:chassis_height)>>6;
         int eye_gap=eye-bound(eye,p->bottom,p->top),focus_gap=focus-bound(focus,p->bottom,p->top);
         int vertical=abs(eye_gap)<abs(focus_gap)?eye_gap:focus_gap;
+        if(p->has_bush){
+            int switch_range=p->bush_far?42:50;
+            p->bush_far=distance>switch_range*switch_range;
+        }
         distance+=vertical*vertical;
         // A district-sized page may surround several streets. Its outer box
         // can contain the player while every visible facade is far away.
@@ -511,6 +559,12 @@ static void draw_buildings(void){
             building_above_cover=eye_height>=p->cover_height;
             active_building_slot=i;far_building_texture=0;
             building_floor_z=support_ceiling-r->oz*UNIT;
+            if(p->has_bush && p->bush_far && draw_bush_sprite(p,&m,i)){
+                building_floor_z=-32768;
+                if(pass)run.backdrop++;else run.building_pages++;
+                continue;
+            }
+            if(p->has_bush)run.bush_views|=1u<<6;
             if(model){
                 configure_view(&m);
                 if(p->driving_mesh)project_batch(p->lod.points,screen,p->lod.points_n);

@@ -19,4 +19,5 @@ struct State {
     int story_movie,story_movie_frame,story_suit,story_passenger,passenger_x,passenger_y,passenger_z;
     unsigned skyline_slots, duplicate_building_slots;
     int player_packets,city_reuses;
+    unsigned bush_views; // Bits 0..5 are submitted sprite views, bit 6 selects a detailed bush.
 };

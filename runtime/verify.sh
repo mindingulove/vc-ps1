@@ -38,6 +38,10 @@ if [ "${1:-}" = slow-map-report ]; then
     VC_CURB_TEST=slow-map-report replay
     exit
 fi
+if [ "${1:-}" = bush-lod ]; then
+    VC_CURB_TEST=bush-lod replay
+    exit
+fi
 if [ "${1:-}" = aim-strafe ]; then
     export VC_NOPOLICE=$(symbol police_disabled)
     VC_CURB_TEST=aim-strafe-pad replay

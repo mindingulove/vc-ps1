@@ -93,6 +93,8 @@ enum { VEHICLE_POINTS=1400, WORLD_POINTS=CITY_MAX_POINTS>NORTH_MAX_POINTS?CITY_M
 // Collision simulation finishes before screen projection starts for the frame.
 static union {
     struct Screen vertices[WORLD_POINTS>ACTOR_POINTS?WORLD_POINTS:ACTOR_POINTS];
+    // Skinned player sorting ends before another mesh uses the projection buffer.
+    struct {struct Screen points[COUNT(pose_vertex)+2];short depth[COUNT(player_faces)];} player;
     short collision_offsets[WORLD_POINTS>ACTOR_POINTS?WORLD_POINTS:ACTOR_POINTS][3];
 } projection_work;
 #define screen projection_work.vertices
@@ -803,6 +805,29 @@ static __attribute__((noinline)) int far_edge_bucket(const struct Screen *a,cons
     return bound(far/4+3,0,BUCKETS/2-1);
 }
 
+// Streamed vehicles use body paint, window glass and one direct-colour atlas.
+// Retain the same depth ties and glass blending on clipped and subdivided faces.
+static __attribute__((noinline)) void emit_roster_triangle(const struct Screen *a,const struct Screen *b,const struct Screen *c,
+                                const unsigned char *uv,const struct Face *f){
+    int area=(b->x-a->x)*(c->y-a->y)-(b->y-a->y)*(c->x-a->x);
+    int bucket=face_bucket(a->depth+b->depth+c->depth);
+    if(!area || bucket>=BUCKETS/2 || used>=packet_limit)return;
+    if(area>0)bucket=far_edge_bucket(a,b,c)+8;
+    else if(f->shade&128)bucket=bound(bucket-3,0,BUCKETS/2-1);
+    struct Packet *packet=packets+used++;
+    if(f->tex==253){
+        POLY_F3 *p=(POLY_F3*)&packet->triangle;
+        setPolyF3(p);
+        if(f->uv[4]==231)setSemiTrans(p,1);
+        setRGB0(p,f->uv[0]*street_shade>>7,f->uv[1]*street_shade>>7,f->uv[2]*street_shade>>7);
+        __builtin_memcpy(&p->x0,a,4);__builtin_memcpy(&p->x1,b,4);__builtin_memcpy(&p->x2,c,4);
+        addPrim(depth_tag(bucket),p);
+    }else{
+        struct RigidStyle style={0xe2000000,getTPage(2,0,64+64*(f->tex-112),256),0};
+        textured_uv(packet,bucket,a,b,c,uv,style,(f->shade&127)*street_shade>>7,0,0);
+    }
+}
+
 static __attribute__((noinline)) void emit_triangle(const struct Screen *a,const struct Screen *b,const struct Screen *c,
                    const unsigned char *uv,const struct Face *f,int ground,int single_sided,int guard) {
     int ax=a->x,bx=b->x,cx=c->x;
@@ -813,6 +838,9 @@ static __attribute__((noinline)) void emit_triangle(const struct Screen *a,const
                  ax<=-1023 || bx<=-1023 || cx<=-1023 || ax>=1023 || bx>=1023 || cx>=1023 ||
                  ay<=-1023 || by<=-1023 || cy<=-1023 || ay>=1023 || by>=1023 || cy>=1023)){
         clip_large(a,b,c,uv,f,ground,single_sided);return;
+    }
+    if(roster_drawing && (f->tex==253 || (f->tex>=112 && f->tex<=114))){
+        emit_roster_triangle(a,b,c,uv,f);return;
     }
     // Streamed wall triangles all use the current page's atlas. Finish them
     // here, including depth bias and alpha, before testing unrelated materials.
@@ -1154,28 +1182,26 @@ static inline __attribute__((always_inline)) void submit_rigid_faces(const struc
         const struct Screen *a=screen+f->ids[0],*b=screen+f->ids[1],*c=screen+f->ids[2];
         // Two-sided opaque meshes need no winding result. The GPU already
         // discards a triangle with zero raster area.
-        int area=(sided || detailed_car>=2)?screen_area(a,b,c):-1;
+        if(detailed_car==2){
+            if(!outside_view(a,b,c))emit_roster_triangle(a,b,c,f->uv,f);
+            continue;
+        }
+        int area=sided?screen_area(a,b,c):-1;
         if(!area || (sided && area>0))continue;
         if(outside_view(a,b,c))continue;
         int z=face_bucket(a->depth+b->depth+c->depth);
         int bucket=z;
         if(ground)bucket=f->tex==NORTH_GRASS?coastal_bucket(z):z+BUCKETS/2;
-        if(detailed_car>=2){
-            if(area>0)bucket=far_edge_bucket(a,b,c)+8;
-            else if(f->shade&128)bucket=bound(bucket-3,0,BUCKETS-1);
-        }else if(detailed_car && (f->shade&128))bucket=bound(bucket-14,0,BUCKETS-1);
+        if(detailed_car && (f->shade&128))bucket=bound(bucket-14,0,BUCKETS-1);
         struct Packet *packet=packets+used++;
         if((m->points==car_points || m->points==chase_points) && cabin_lining(f))bucket=far_edge_bucket(a,b,c);
         if(f->tex==253){
             POLY_F3 *p=(POLY_F3*)&packet->triangle;setPolyF3(p);
-            if(detailed_car==2 && f->uv[4]==231)setSemiTrans(p,1);
             setRGB0(p,f->uv[0]*light>>7,f->uv[1]*light>>7,f->uv[2]*light>>7);
             __builtin_memcpy(&p->x0,a,4);__builtin_memcpy(&p->x1,b,4);__builtin_memcpy(&p->x2,c,4);addPrim(depth_tag(bucket),p);
         }else{
             int k=(detailed_car?(f->shade&127):f->shade)*light>>7;
-            struct RigidStyle style=detailed_car==2?
-                (struct RigidStyle){0xe2000000u,getTPage(2,0,64+64*(f->tex-112),256),0}:rigid_styles[f->tex];
-            textured_face(packet,bucket,a,b,c,f,style,k,0,0);
+            textured_face(packet,bucket,a,b,c,f,rigid_styles[f->tex],k,0,0);
         }
     }
 }
@@ -1341,6 +1367,19 @@ static void draw_mesh_faces(const struct Mesh *mesh,int ground,int chase,int fir
         const struct Screen *a=screen+ia,*b=screen+ib,*c=screen+ic;
         int in_front=(a->depth>=NEAR_PLANE)+(b->depth>=NEAR_PLANE)+(c->depth>=NEAR_PLANE);
         if(!in_front || (in_front==3 && outside_view(a,b,c)))continue;
+        if(roster_drawing && in_front==3 && (f->tex==253 || (f->tex>=112 && f->tex<=114))){
+            // Reuse the general path for near-plane intersections. Fully visible
+            // faces can skip all terrain and facade classification.
+            if((!lower_detail || f->tex!=253) && a->depth<800 && b->depth<800 && c->depth<800){
+                int delta=abs(a->depth-b->depth);
+                if(delta>18 || abs(b->depth-c->depth)>18 || abs(c->depth-a->depth)>18){
+                    surface_triangle(a,b,c,f->uv,f,lower_detail?1:3);continue;
+                }
+            }
+            if(span_flags(a)|span_flags(b)|span_flags(c))emit_triangle(a,b,c,f->uv,f,0,0,2);
+            else emit_roster_triangle(a,b,c,f->uv,f);
+            continue;
+        }
         // With all corners in front of the near plane, a back-facing wall
         // stays back-facing under subdivision. Skip its lighting and splits.
         if(in_front==3 && f->tex==254 && (f->shade&64) && screen_area(a,b,c)>0)continue;
@@ -1520,7 +1559,8 @@ static int draw_cached_body(int chase){
 
 // Projection and face sorting write CPU memory only. Prepare the next
 // player pose while the GPU still owns the previous frame's command list.
-static short player_depth[COUNT(player_faces)];
+_Static_assert(sizeof(projection_work.player)<=sizeof(projection_work.vertices),"player sort fits projection buffer");
+#define player_depth projection_work.player.depth
 static void sort_player_skin(const struct Mesh *mesh){
     for(int i=0;i<mesh->faces_n;i++){
         const struct Face *f=mesh->faces+i;
@@ -2449,7 +2489,7 @@ int main(void) {
             sample_start=sample_frames=fps=0;
         }
         drive_checkpoint(11);
-        building_eye_z=chassis_height/64;finish_building_read();
+        building_eye_z=chassis_height/64;finish_building_read(run.speed && !run.on_foot && !map_open);
         if(arrival_requested<0 && (requested_action<0 || run.stream==NORTH_READING))north_tick();
         int px=run.on_foot?run.player_x:run.x,py=run.on_foot?run.player_y:run.y;
         int h=run.on_foot?run.player_heading:run.heading;
@@ -2467,6 +2507,8 @@ int main(void) {
         if(run.speed<0)road_lead=-road_lead;
         int ground_id=map_open?-1:next_ground_cell(px,py,h,road_lead,run.on_foot?0:3*UNIT);
         int urgent_ground=ground_id>=0;
+        // Hand the staging buffer back immediately when an approaching road needs it.
+        if(urgent_ground && building_reading==BUILDING_STARTERS)finish_building_read(0);
         int nearby=nearby_roster_request(px,py);
         if(nearby>=0 && urgent_ground && !detailed(px,py) && !cell_at(px>>12,py>>12))nearby=-1;
         int cold_region=new_region && !run.speed;

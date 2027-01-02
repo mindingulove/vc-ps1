@@ -147,7 +147,7 @@ static int retry_movie(int *front){
 static void play_story_movies(int *front){
     DrawSync(0);
     diag_sync(0,0);
-    finish_building_read();
+    finish_building_read(0);
     if(loading_slot>=0)city_tick(1,run.x,run.y,run.heading,0,-1);
     radio_stop();radio_reading=0;
     if(run.story_suit && suit_loaded!=run.story_suit){

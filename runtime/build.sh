@@ -29,6 +29,7 @@ c++ -std=c++17 -O2 world/pack_page_views.cpp -o "$out/pack_page_views"
 "$out/pack_page_views"
 uv run --script world/pack_surface_cover.py
 uv run --script world/pack_driving_pages.py
+uv run --script world/pack_bush_views.py
 uv run --script world/pack_building_starts.py building-drive.bin
 uv run --script world/pack_arrivals.py building-drive.bin
 for lib in psxpress psxgpu psxgte psxcd psxspu psxetc psxapi c; do

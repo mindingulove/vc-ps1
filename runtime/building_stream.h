@@ -6,10 +6,13 @@ struct PageRef {unsigned sector;short ox,oy,oz,x0,y0,x1,y1;unsigned short count;
 #include "ground-view.h"
 struct BuildingPage {
     uint32_t geometry[BUILDING_GEOMETRY_WORDS];
-    struct Point proxy[8];
+    union {
+        struct Point proxy[8];
+        struct {short bottom,top,span[6][2];} bush;
+    };
     struct Mesh lod;
-    int foliage,leaves_only,has_proxy,full_view,shoreline,driving_mesh;
-    int facade_sort,hotel_detail,facade_only;
+    unsigned char has_bush,bush_far,foliage,leaves_only,has_proxy,full_view;
+    unsigned char shoreline,driving_mesh,facade_sort,hotel_detail,facade_only;
     short proxy_bounds[4],bottom,top,cover_height;unsigned short parts,landmark,placement;
     struct PageRef ref;
     unsigned char far_faces[(1000+FACES_PER_GROUP-1)/FACES_PER_GROUP];
@@ -126,6 +129,16 @@ static int publish_building_page(int slot){
             if(!k || v->y>p->proxy_bounds[3])p->proxy_bounds[3]=v->y;
         }
     }
+    // Leaf-only meshes use resident materials. Their private mip can describe
+    // six views stored in the otherwise unused private near atlas.
+    p->has_bush=p->leaves_only && p->foliage && !p->has_proxy &&
+        !(head[3]&0x0800) && page_input[522]==0x31485342; // BSH1
+    p->bush_far=0;
+    if(p->has_bush){
+        memcpy(&p->bush,page_input+523,sizeof(p->bush));
+        if(p->bush.bottom>=p->bush.top)p->has_bush=0;
+        for(int i=0;i<6;i++)if(p->bush.span[i][0]>=p->bush.span[i][1])p->has_bush=0;
+    }
     p->placement=head[2];
     p->parts=head[3]&0x03ff;
     p->landmark=0;
@@ -192,7 +205,7 @@ static int publish_building_page(int slot){
         p->lod=(struct Mesh){lod_points,lod_faces,np,nf};
     }else{
         if(driving && !unpack_driving_mesh(p,encoded))return 0;
-        LoadImage(&mip,page_input+522);
+        if(!p->has_bush)LoadImage(&mip,page_input+522);
     }
     unsigned groups=(f+FACES_PER_GROUP-1)/FACES_PER_GROUP;
     unsigned offset=2600+8*n+14*f+(p->has_proxy?sizeof(p->proxy):0);
@@ -209,14 +222,18 @@ static int publish_building_page(int slot){
 }
 static int page_distance(const struct PageRef*,int,int,int,int);
 static int building_eye_z;
-static void publish_start_pages(const unsigned char *src,const unsigned char *end){
-    if(end-src<4)return;
-    unsigned count=*(const unsigned*)src;src+=4;
+enum {BUILDING_STARTERS=2};
+static const unsigned char *starter_cursor,*starter_end;
+static unsigned starters_left;
+static void publish_start_pages(int spread){
+    const unsigned char *src=starter_cursor,*end=starter_end;
+    building_reading=0;
     int x=(run.on_foot?run.player_x:run.x)>>6,y=(run.on_foot?run.player_y:run.y)>>6;
     int heading=(run.on_foot?run.player_heading:run.heading)+run.orbit_yaw;
     int sn=isin(heading),cs=icos(heading);
     const struct PageRef *refs=(const struct PageRef*)((const char*)region_data+region_data[1]);
-    for(unsigned i=0;i<count && end-src>=8;i++){
+    while(starters_left && end-src>=8){
+        starters_left--;
         unsigned idx=((const unsigned*)src)[0],bytes=((const unsigned*)src)[1];src+=8;
         if(idx>=region_data[2] || !bytes || bytes>(unsigned)(end-src))return;
         const unsigned char *packed=src;src+=(bytes+3)&~3u;
@@ -235,10 +252,16 @@ static void publish_start_pages(const unsigned char *src,const unsigned char *en
         struct BuildingPage *p=building_pages+slot;
         struct PageRef old=p->ref;p->ref=*ref;
         if(!publish_building_page(slot))p->ref=old;
+        else if(spread && starters_left){
+            starter_cursor=src;
+            building_reading=BUILDING_STARTERS;
+            return;
+        }
     }
 }
-static void finish_building_read(void){
+static void finish_building_read(int spread){
     if(!building_reading)return;
+    if(building_reading==BUILDING_STARTERS){publish_start_pages(spread);return;}
     int left=diag_sync(1,0);if(left>0)return;
     building_reading=0;
     packet_limit=COUNT(packets);
@@ -257,7 +280,13 @@ static void finish_building_read(void){
         }
         if(publish_region(requested_x,requested_y,raw)){
             unsigned offset=(8+(compressed?compressed:raw)+3)&~3u;
-            if(offset<=available)publish_start_pages((unsigned char*)region_pending+offset,(unsigned char*)region_pending+available);
+            if(offset+4<=available){
+                const uint32_t *start=region_pending+offset/4;
+                starters_left=*start;
+                starter_cursor=(const unsigned char*)(start+1);
+                starter_end=(const unsigned char*)region_pending+available;
+                publish_start_pages(spread);
+            }
         }
         return;
     }
