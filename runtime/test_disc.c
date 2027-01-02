@@ -1739,7 +1739,13 @@ int main(int argc,char **argv){
             if(t==92){
                 printf("%s moved left %.2f m, right %.2f m and fired on %d/%d moving frames (left/right)\n",
                        variant,sideways[0]/64,sideways[1]/64,walking_shots[0],walking_shots[1]);
-                printf("Armed strafe averaged %.2f FPS over 80 frames\n",80*av.timing.fps/(state.vblanks-start_vblanks));
+                double fps=80*av.timing.fps/(state.vblanks-start_vblanks);
+                printf("Armed strafe averaged %.2f FPS over 80 frames\n",fps);
+                const char *minimum=getenv("VC_MIN_STRAFE_FPS");
+                if(minimum && fps<atof(minimum)){
+                    fprintf(stderr,"Armed strafe below requested %s FPS minimum\n",minimum);
+                    return 1;
+                }
                 if(sideways[0]<64 || sideways[1]<64 || !walking_shots[0] || !walking_shots[1])return 1;
                 if(!aim_stick)return 0;
             }

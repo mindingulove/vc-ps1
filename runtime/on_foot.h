@@ -248,8 +248,12 @@ static void player_input(int buttons,int edge){
         int lx=p->ls_x-128,ly=128-p->ls_y;
         int stick=bound(root_int(lx*lx+ly*ly),0,128);
         if(stick>20){
-            int heading=run.player_heading+run.orbit_yaw,best=-9999999,angle=0;
-            for(int h=0;h<4096;h+=64){
+            int heading=run.player_heading+run.orbit_yaw,angle=0;
+            // The maximizing direction lies in the stick's own quadrant.
+            // Include heading zero first for a tie across the wraparound.
+            int first=lx<0?(ly<0?2048:3072):(ly<0?1024:0);
+            int best=ly*4096;
+            for(int h=first;h<=first+1024 && h<4096;h+=64){
                 int dot=lx*isin(h)+ly*icos(h);
                 if(dot>best){best=dot;angle=h;}
             }
@@ -270,10 +274,17 @@ static void player_input(int buttons,int edge){
     int first=back?ANIM_BACK:fast?ANIM_RUN:ANIM_WALK;
     int count=back?FRAMES_BACK:fast?FRAMES_RUN:FRAMES_WALK;
     int distance=0,amount=direction*rate*strength/128;
-    // Keep swept movement shorter than the player's collision radius.
+    // Bound each sweep by the 15-unit collision radius, including rounding.
+    int limit=abs(amount)<=14*256/12?12:abs(amount)<=14*256/6?6:2;
     for(int left=ticks;amount && left>0;){
-        int step=left>2?2:left;left-=step;
-        if(!move_foot(move_heading,amount*step,fast && direction>0))break;
+        int step=left>limit?limit:left;
+        int old_x=foot_frac_x,old_y=foot_frac_y;
+        if(!move_foot(move_heading,amount*step,fast && direction>0)){
+            if(step<=2)break;
+            // Finish the approach to a curb or pedestrian in the original short steps.
+            foot_frac_x=old_x;foot_frac_y=old_y;limit=2;continue;
+        }
+        left-=step;
         distance+=abs(amount)*step;
     }
     idle_clock=(idle_clock+ticks)%150;

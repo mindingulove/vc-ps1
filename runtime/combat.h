@@ -86,7 +86,8 @@ static void update_aim(int buttons,int edge){
         aim_lock=-1;
         return;
     }
-    int old=aim_lock,score=0x7fffffff;
+    struct AimCandidate { int ped,rank,distance,angle; } candidates[STREET_PEDS];
+    int old=aim_lock,count=0;
     aim_lock=-1;
     int range=attacks[run.weapon+1].reach;
     for(int i=0;i<STREET_PEDS;i++){
@@ -100,12 +101,18 @@ static void update_aim(int buttons,int edge){
         if(diff>(i==old?1024:520))continue;
         int rank=distance+diff*5;
         if(i==old)rank+=(edge&(PAD_L2|PAD_R2))?16000:-16000;
-        if(rank>=score || !clear_attack_path(dx,dy,distance,p->z-foot_height))continue;
-        aim_lock=i;score=rank;
+        // Keep the original slot order on ties. Only test line of sight
+        // until the highest-ranked visible target has been found.
+        int at=count++;
+        while(at && candidates[at-1].rank>rank){candidates[at]=candidates[at-1];at--;}
+        candidates[at]=(struct AimCandidate){i,rank,distance,angle};
     }
-    if(aim_lock>=0){
-        struct PedBody *p=ped_bodies+aim_lock;
-        run.player_heading=aim_angle(p->x-run.player_x,p->y-run.player_y);
+    for(int i=0;i<count;i++){
+        const struct AimCandidate *c=candidates+i;
+        const struct PedBody *p=ped_bodies+c->ped;
+        if(clear_attack_path(p->x-run.player_x,p->y-run.player_y,c->distance,p->z-foot_height)){
+            aim_lock=c->ped;run.player_heading=c->angle;break;
+        }
     }
 }
 

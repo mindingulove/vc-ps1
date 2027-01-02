@@ -63,7 +63,8 @@ static struct GroundSample road_contact(const struct CityCell *cell,int x,int y,
         int px=u-a[0],py=v-a[1],det=bx*cy-by*cx,n=px*cy-py*cx,m=bx*py-by*px;
         if(det<0){det=-det;n=-n;m=-m;}
         if(!det || n<0 || m<0 || n+m>det)continue;
-        int h=a[2]+(n*(b[2]-a[2])+m*(c[2]-a[2]))/det;
+        int h=a[2];
+        if(b[2]!=h || c[2]!=h)h+=(n*(b[2]-h)+m*(c[2]-h))/det;
         if(coast_only<0){
             if(h<=ref+96 && h>=ref-2*UNIT && h>best){best=h;kind=SIDEWALK;}
             continue;

@@ -660,8 +660,14 @@ static inline __attribute__((always_inline)) int outside_view(const struct Scree
     return (pa&pb&pc&0x08000800u)!=0;
 }
 
-// x in [-256,767] and y in [-128,383] guarantee spans within 1023 x 511.
-// Bias both signed 11-bit GTE coordinates and test them in one word.
+static inline __attribute__((always_inline)) int collapsed_extent(const struct Screen *a,const struct Screen *b,const struct Screen *c){
+    uint32_t pa,pb,pc;
+    __builtin_memcpy(&pa,a,4);__builtin_memcpy(&pb,b,4);__builtin_memcpy(&pc,c,4);
+    unsigned change=(pa^pb)|(pa^pc);
+    return (change>>16)==0 || (change&65535)==0;
+}
+
+// These biased ranges guarantee spans within the GPU limits of 1023 by 511.
 static inline __attribute__((always_inline)) unsigned span_flags(const struct Screen *p){
     uint32_t xy;
     __builtin_memcpy(&xy,p,4);
@@ -1618,6 +1624,9 @@ static void draw_far_world(const struct Mesh *mesh,int first,int end,int lod,int
         // Most streamed street faces are asphalt, verge or a plain wall.
         // Their ordering is independent of bridges and vehicle support.
         unsigned guard=(ca|cb|cc)&CLIP_GPU_SPAN;
+        // Thin distant trim often projects to a single row or column.
+        // A zero-area GPU triangle cannot contribute a pixel.
+        if(!guard && !near_bridge_deck && collapsed_extent(a,b,c))continue;
         if(!guard && (f->tex==56 || f->tex==DRIVE_COVER)){
             int z=face_bucket(a->depth+b->depth+c->depth);
             if(z>=BUCKETS/2)continue;
@@ -1729,6 +1738,42 @@ static void draw_far_world(const struct Mesh *mesh,int first,int end,int lod,int
     }
 }
 
+// Entire pages of layered walls share an atlas. Keep their hot loop small
+// enough for the instruction cache. Exceptional clipped spans use the full path.
+static void draw_facade_page(const struct Mesh *mesh,int first,int end,int batched){
+    const struct RigidStyle *styles=facade_styles[active_building_slot][0];
+    for(int i=first;i<end && used<packet_limit;i++){
+        const struct Face *f=mesh->faces+i;
+        unsigned ia=f->ids[0],ib=f->ids[1],ic=f->ids[2];
+        const struct Screen *a=screen+ia,*b=screen+ib,*c=screen+ic;
+        unsigned ca=a->clip,cb=b->clip,cc=c->clip;
+        if(ca&cb&cc&CLIP_EDGES)continue;
+        if((ca|cb|cc)&CLIP_GPU_SPAN){
+            draw_far_world(mesh,i,i+1,0,batched);
+            continue;
+        }
+        int shade=f->shade;
+        if((shade&64) && screen_area(a,b,c)>0)continue;
+        unsigned sum=a->depth+b->depth+c->depth;
+        int bucket=face_bucket(sum);
+        if(bucket>=BUCKETS/2)continue;
+        if(!batched && sum<3*32*UNIT && (shade&0xc0) &&
+           (hotel_edge_warps(a,b) || hotel_edge_warps(b,c) || hotel_edge_warps(c,a))){
+            support_floor_face=below_car(mesh->points+ia,mesh->points+ib,mesh->points+ic);
+            surface_triangle(a,b,c,f->uv,f,2);
+            continue;
+        }
+        if((shade&0xb0) && bucket<1000 && (!(shade&0xc0) || bucket>=8*UNIT)){
+            bucket=facade_depth(a,b,c,bucket);
+            if(shade&32)bucket=bound(bucket-12,0,BUCKETS/2-1);
+        }
+        if(bucket<vehicle_floor_bucket && below_car(mesh->points+ia,mesh->points+ib,mesh->points+ic))
+            bucket=vehicle_floor_bucket;
+        textured_uv(packets+used++,bucket,a,b,c,f->uv,styles[shade&128?16:shade&15],
+                    shade&16?street_shade*3/4:street_shade,(shade&80)==16,0);
+    }
+}
+
 static void render_world_mesh(const struct Mesh *m,const MATRIX *view,const struct MeshBounds *bounds,unsigned capacity,const struct CityCell *terrain,const struct BuildingPage *building,int coarse_building){
     int groups=(m->faces_n+FACES_PER_GROUP-1)/FACES_PER_GROUP;
     configure_view((MATRIX *)view);
@@ -1744,7 +1789,7 @@ static void render_world_mesh(const struct Mesh *m,const MATRIX *view,const stru
     unsigned char *blocks=RENDER_SCRATCH->transform_blocks;
     memset(blocks,0,(m->points_n+31)/32);
     int first=m->points_n,last=-1;
-    int driving=!run.on_foot && (lower_detail || abs(run.speed)>=8);
+    int driving=lower_detail || (!run.on_foot && abs(run.speed)>=8);
     int range=(terrain?((heavy_frames>=6 || (!run.on_foot && abs(run.speed)>=12))?8:lower_detail?12:48):(lower_detail?8:14))*UNIT;
     int x=terrain?cam_x-terrain->x*4096:building?cam_x-building->ref.ox*64:0;
     int y=terrain?cam_y-terrain->y*4096:building?cam_y-building->ref.oy*64:0;
@@ -1823,7 +1868,9 @@ static void render_world_mesh(const struct Mesh *m,const MATRIX *view,const stru
         int start=g++;
         while(g<groups && use_lod[start]==use_lod[g] && visible[g-1]==FACES_PER_GROUP && visible[g])g++;
         int end=(g-1)*FACES_PER_GROUP+visible[g-1];
-        if(use_lod[start]&2)draw_far_world(m,start*FACES_PER_GROUP,end,use_lod[start]&1,use_lod[start]&4);
+        if((use_lod[start]&3)==2 && building && building->facade_only && !near_bridge_deck)
+            draw_facade_page(m,start*FACES_PER_GROUP,end,use_lod[start]&4);
+        else if(use_lod[start]&2)draw_far_world(m,start*FACES_PER_GROUP,end,use_lod[start]&1,use_lod[start]&4);
         else draw_mesh_faces(m,0,0,start*FACES_PER_GROUP,end,use_lod[start]&1);
     }
 }

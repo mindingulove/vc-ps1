@@ -137,7 +137,7 @@ static unsigned skyline_detail_replaced;
 static unsigned char previous_driving_lod[COUNT(driving_lods)];
 
 static void select_driving_lods(unsigned *slots){
-    if(run.on_foot || abs(run.speed)<8)return;
+    if(run.on_foot ? !lower_detail : abs(run.speed)<8)return;
     for(int i=0;i<BUILDING_SLOTS;i++){
         const struct BuildingPage *p=building_pages+i;
         if(!p->valid || p->placement>=COUNT(driving_lod_index))continue;
@@ -404,7 +404,7 @@ static void draw_buildings(void){
     run.building_pages=run.backdrop=0;
     unsigned draw_mask[2]={0,0},coarse_mask=0,box_mask=0;
     int detail_cost[BUILDING_SLOTS]={0},dense_faces=0,dense_pages=0;
-    int driving=!run.on_foot && abs(run.speed)>=8;
+    int driving=run.on_foot?lower_detail:abs(run.speed)>=8;
     for(int i=0;i<BUILDING_SLOTS;i++){
         struct BuildingPage *p=building_pages+i;
         if(!p->valid || (skyline_detail_replaced&(1u<<i)) || (resident_landmarks&p->landmark))continue;
@@ -457,7 +457,7 @@ static void draw_buildings(void){
             if(u>p->proxy_bounds[0]-UNIT && u<p->proxy_bounds[2]+UNIT &&
                v>p->proxy_bounds[1]-UNIT && v<p->proxy_bounds[3]+UNIT)far=0;
         }
-        if(!far && !run.on_foot && p->lod.faces_n && p->mesh.faces_n>96){
+        if(!far && (!run.on_foot || lower_detail) && p->lod.faces_n && p->mesh.faces_n>96){
             // Compare squared metre distances with a four-metre retention margin.
             detail_cost[i]=1+distance+(p->full_view?0:8*root_int(distance)+16);
             dense_faces+=p->mesh.faces_n;dense_pages++;
