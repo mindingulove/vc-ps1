@@ -1045,6 +1045,14 @@ static int clamp_screen(int v) {
     return v < -1023 ? -1023 : v > 1023 ? 1023 : v;
 }
 
+// A horizontal or vertical edge already has an exact raster midpoint on
+// its constant axis. Only the varying coordinate needs a weighted divide.
+static inline int edge_coordinate(int a,int b,int za,int zb){
+    if(a==b)return a;
+    int sum=za+zb,weighted=a*za+b*zb;
+    return (weighted+(weighted<0?-sum/2:sum/2))/sum;
+}
+
 // Subdivide nearby road faces in camera space before the GPU's affine UV
 // interpolation. The greatest depth difference produces the greatest error.
 static void surface_triangle(const struct Screen *a,const struct Screen *b,const struct Screen *c,
@@ -1054,38 +1062,53 @@ static void surface_triangle(const struct Screen *a,const struct Screen *b,const
         abs(c->x-a->x)<=5 && abs(a->y-b->y)<=5 && abs(b->y-c->y)<=5 && abs(c->y-a->y)<=5)){
         emit_triangle(a,b,c,f->tex==253?f->uv:uv,f,f->tex==252,0,2);return;
     }
-    const struct Screen *v[]={a,b,c};int i=0;
-    if(abs(b->depth-c->depth)>abs(a->depth-b->depth))i=1;
-    if(abs(c->depth-a->depth)>abs(v[i]->depth-v[(i+1)%3]->depth))i=2;
-    int j=(i+1)%3,k=(j+1)%3;
-    const struct Screen *p=v[i],*q=v[j];int z=(p->depth+q->depth)/2;
-    // Flat paint has no affine texture error. Split large panels for depth
-    // sorting and reserve fine subdivision for textured trim.
+    // Compare the three edges directly. Keep the original tie order so
+    // adjacent triangles choose the same raster midpoint as before.
+    int ab=abs(a->depth-b->depth),bc=abs(b->depth-c->depth),ca=abs(c->depth-a->depth);
+    const struct Screen *p=a,*q=b,*r=c;
+    int uv_p=0,uv_q=2,uv_r=4,delta=ab;
+    if(bc>ab){
+        p=b;q=c;r=a;
+        uv_p=2;uv_q=4;uv_r=0;delta=bc;
+    }
+    if(ca>delta){
+        p=c;q=a;r=b;
+        uv_p=4;uv_q=0;uv_r=2;delta=ca;
+    }
+    int z=(p->depth+q->depth)/2;
+    int dx=abs(p->x-q->x),dy=abs(p->y-q->y);
     int pixels=f->tex==253?20:lower_detail?10:5;
-    int split=bridge_detail(f,z) ? abs(p->depth-q->depth)>64 && (abs(p->x-q->x)>16 || abs(p->y-q->y)>14) : close_architecture(f,z) ? abs(p->depth-q->depth)>20 && (abs(p->x-q->x)>8 || abs(p->y-q->y)>8) : roster_drawing ?
-        abs(p->depth-q->depth)>18 && (abs(p->x-q->x)>pixels || abs(p->y-q->y)>pixels) :
-        abs(p->depth-q->depth)>(f->tex==54?z/6:z/2) && (abs(p->x-q->x)>28 || abs(p->y-q->y)>20);
-    if(!split && hotel_face_near(f,z))split=hotel_edge_warps(p,q);
+    int split=bridge_detail(f,z) ? delta>64 && (dx>16 || dy>14) : close_architecture(f,z) ?
+        delta>20 && (dx>8 || dy>8) : roster_drawing ? delta>18 && (dx>pixels || dy>pixels) :
+        delta>(f->tex==54?z/6:z/2) && (dx>28 || dy>20);
+    if(!split && hotel_face_near(f,z)){
+        int span=dx>dy?dx:dy;
+        split=span>10 && span*delta>5*(p->depth+q->depth);
+    }
     if(split){
         int x=(p->vx+q->vx)/2,y=(p->vy+q->vy)/2;
         int sx,sy;
         // Split along the rasterized edge so a neighbouring unsplit polygon
         // meets this one even when GTE projection rounded the endpoints.
         if((f->tex==54 || f->tex==59 || (building_floor_z!=-32768 && (f->tex==253 || f->tex==254))) && abs(p->x)<1023 && abs(q->x)<1023 && abs(p->y)<1023 && abs(q->y)<1023){
-            int sum=p->depth+q->depth;
-            int wx=p->x*p->depth+q->x*q->depth;
-            int wy=p->y*p->depth+q->y*q->depth;
-            sx=(wx+(wx<0?-sum/2:sum/2))/sum;
-            sy=(wy+(wy<0?-sum/2:sum/2))/sum;
+            sx=edge_coordinate(p->x,q->x,p->depth,q->depth);
+            sy=edge_coordinate(p->y,q->y,p->depth,q->depth);
         }else{
             sx=clamp_screen(160+170*x/z);
             sy=clamp_screen(110+170*y/z);
         }
         struct Screen mid={sx,sy,z,x,y};
-        int u=(uv[2*i]+uv[2*j]+1)/2,w=(uv[2*i+1]+uv[2*j+1]+1)/2;
-        unsigned char left[]={uv[2*i],uv[2*i+1],u,w,uv[2*k],uv[2*k+1]};
-        unsigned char right[]={u,w,uv[2*j],uv[2*j+1],uv[2*k],uv[2*k+1]};
-        surface_triangle(p,&mid,v[k],left,f,level-1);surface_triangle(&mid,q,v[k],right,f,level-1);return;
+        int u=(uv[uv_p]+uv[uv_q]+1)/2,w=(uv[uv_p+1]+uv[uv_q+1]+1)/2;
+        unsigned char left[]={uv[uv_p],uv[uv_p+1],u,w,uv[uv_r],uv[uv_r+1]};
+        unsigned char right[]={u,w,uv[uv_q],uv[uv_q+1],uv[uv_r],uv[uv_r+1]};
+        if(level==1){
+            emit_triangle(p,&mid,r,f->tex==253?f->uv:left,f,f->tex==252,0,1);
+            emit_triangle(&mid,q,r,f->tex==253?f->uv:right,f,f->tex==252,0,1);
+        }else{
+            surface_triangle(p,&mid,r,left,f,level-1);
+            surface_triangle(&mid,q,r,right,f,level-1);
+        }
+        return;
     }
     emit_triangle(a,b,c,f->tex==253?f->uv:uv,f,f->tex==252,0,2);
 }
@@ -1163,20 +1186,6 @@ static __attribute__((noinline)) void draw_rigid_faces(const struct Mesh *m,cons
         submit_rigid_faces(m,indices,count,1,0,0);
     else submit_rigid_faces(m,indices,count,sided,ground,detailed_car);
 }
-// The resident player skin has one opaque material. Its pose changes every frame,
-// but the texture and lighting are shared by all the submitted triangles.
-static void draw_player_skin(const struct Mesh *mesh){
-    struct RigidStyle style=rigid_styles[player_faces[0].tex];
-    int color=player_faces[0].shade*street_shade>>7;
-    for(int i=0;i<mesh->faces_n && used<packet_limit;i++){
-        const struct Face *f=mesh->faces+i;
-        const struct Screen *a=screen+f->ids[0],*b=screen+f->ids[1],*c=screen+f->ids[2];
-        if(outside_view(a,b,c))continue;
-        int z=face_bucket(a->depth+b->depth+c->depth);
-        textured_uv(packets+used++,z,a,b,c,f->uv,style,color,0,0);
-    }
-}
-
 static const struct FaceGroup *traffic_groups;
 static int traffic_group_count,traffic_eye[3];
 static inline __attribute__((always_inline)) void draw_rigid_groups(const struct Mesh *mesh,const unsigned short *indices,const struct FaceGroup *g,int n,int x,int y,int z,int allowance,int detailed_car){
@@ -1509,6 +1518,43 @@ static int draw_cached_body(int chase){
     return 1;
 }
 
+// Projection and face sorting write CPU memory only. Prepare the next
+// player pose while the GPU still owns the previous frame's command list.
+static short player_depth[COUNT(player_faces)];
+static void sort_player_skin(const struct Mesh *mesh){
+    for(int i=0;i<mesh->faces_n;i++){
+        const struct Face *f=mesh->faces+i;
+        const struct Screen *a=screen+f->ids[0],*b=screen+f->ids[1],*c=screen+f->ids[2];
+        player_depth[i]=outside_view(a,b,c)?-1:face_bucket(a->depth+b->depth+c->depth);
+    }
+}
+
+enum PlayerProjection { PLAYER_CLIPPED=-1,PLAYER_HIDDEN,PLAYER_PROJECTED };
+
+static enum PlayerProjection prepare_player_skin(const struct Mesh *mesh){
+    project_batch(mesh->points,screen,mesh->points_n);
+    if(!projected_depth_safe(screen,mesh->points_n,NEAR_PLANE)){
+        if(projection_invisible(screen,mesh->points_n))return PLAYER_HIDDEN;
+        project(mesh->points,screen,mesh->points_n);
+        return PLAYER_CLIPPED;
+    }
+    sort_player_skin(mesh);
+    return PLAYER_PROJECTED;
+}
+// The resident player skin has one opaque material. Its pose changes every frame,
+// but the texture and lighting are shared by all the submitted triangles.
+static void draw_player_skin(const struct Mesh *mesh){
+    struct RigidStyle style=rigid_styles[player_faces[0].tex];
+    int color=player_faces[0].shade*street_shade>>7;
+    for(int i=0;i<mesh->faces_n && used<packet_limit;i++){
+        const struct Face *f=mesh->faces+i;
+        const struct Screen *a=screen+f->ids[0],*b=screen+f->ids[1],*c=screen+f->ids[2];
+        int z=player_depth[i];
+        if(z<0)continue;
+        textured_uv(packets+used++,z,a,b,c,f->uv,style,color,0,0);
+    }
+}
+
 static void render_mesh(const struct Mesh *mesh,int ground) {
     int chase=abs(run.body_roll)<24 && mesh->points==car_points && !run.dented && !run.on_foot && !view_s && view_c==4096 &&
               resolved_distance>=320 && abs(roll_q12)<384 && abs(pitch_q12)<384;
@@ -1530,7 +1576,7 @@ static void render_mesh(const struct Mesh *mesh,int ground) {
         else transform(mesh->points,screen,mesh->points_n);
         if(!quick)break;
         if(bounded || projected_depth_safe(screen,mesh->points_n,rigid_roster && !lower_detail?800:NEAR_PLANE)){
-            if(mesh->faces==player_faces)draw_player_skin(mesh);
+            if(mesh->faces==player_faces){sort_player_skin(mesh);draw_player_skin(mesh);}
             else if(rigid_roster)draw_rigid_faces(mesh,0,face_count,0,0,2);
             else if(chase)draw_rigid_groups(mesh,rear_faces,rear_groups,COUNT(rear_groups),0,-resolved_distance,eye_height-chassis_height,40,0);
             else if(full_car){
@@ -1900,30 +1946,32 @@ static void draw_water(void){
 }
 
 #include "land_rows.h"
-static void distant_land(int px,int py){
-    enum {SIDE=7};
-    static struct Point verts[SIDE*SIDE];
-    static struct Face faces[2*(SIDE-1)*(SIDE-1)];
-    static int last_x, last_y, face_count, ready;
-    struct Screen projected[SIDE*SIDE];
+enum {LAND_SIDE=7};
+static struct Screen land_projected[LAND_SIDE*LAND_SIDE];
+static struct Face land_faces[2*(LAND_SIDE-1)*(LAND_SIDE-1)];
+static int land_face_count,land_prepared;
+
+static void prepare_distant_land(int px,int py){
+    static struct Point verts[LAND_SIDE*LAND_SIDE];
+    static int last_x,last_y,ready;
     // Shift the existing grid one cell toward the view on each dominant axis.
-    int tx=(px>>12)-SIDE/2+(cam_s>2048)-(cam_s< -2048);
-    int ty=(py>>12)-SIDE/2+(cam_c>2048)-(cam_c< -2048);
+    int tx=(px>>12)-LAND_SIDE/2+(cam_s>2048)-(cam_s< -2048);
+    int ty=(py>>12)-LAND_SIDE/2+(cam_c>2048)-(cam_c< -2048);
     if(!ready || tx!=last_x || ty!=last_y){
-        face_count=0;last_x=tx;last_y=ty;ready=1;
-        for(int j=0;j<SIDE;j++)for(int i=0;i<SIDE;i++){
+        land_face_count=0;last_x=tx;last_y=ty;ready=1;
+        for(int j=0;j<LAND_SIDE;j++)for(int i=0;i<LAND_SIDE;i++){
             unsigned row=ty+j-CITY_YMIN,column=tx+i-CITY_XMIN;
             int z=-32768;
             if(row<COUNT(land_rows)){
                 const struct LandRow *r=land_rows+row;
                 if(column>=r->start && column<r->end)z=land_heights[r->offset+column-r->start];
             }
-            verts[j*SIDE+i]=(struct Point){i*4096,j*4096,z,0};
+            verts[j*LAND_SIDE+i]=(struct Point){i*4096,j*4096,z,0};
         }
-        for(int j=0;j<SIDE-1;j++)for(int i=0;i<SIDE-1;i++){
-            int n=j*SIDE+i;
+        for(int j=0;j<LAND_SIDE-1;j++)for(int i=0;i<LAND_SIDE-1;i++){
+            int n=j*LAND_SIDE+i;
             for(int k=0;k<2;k++){
-                int ids[]={n+k*(SIDE+1),n+1,n+SIDE};
+                int ids[]={n+k*(LAND_SIDE+1),n+1,n+LAND_SIDE};
                 if(verts[ids[0]].z==-32768 || verts[ids[1]].z==-32768 || verts[ids[2]].z==-32768)continue;
                 int gx=tx+i-CITY_XMIN,gy=ty+j-CITY_YMIN,span=16;
                 int tile=(gy>>4)*GROUND_COLS+(gx>>4);
@@ -1933,16 +1981,22 @@ static void distant_land(int px,int py){
                 }
                 int step=64/span,u=(gx&(span-1))*step,v=(gy&(span-1))*step;
                 int right=bound(u+step,0,63),top=bound(v+step,0,63);
-                faces[face_count++]=(struct Face){{ids[0],ids[1],ids[2]},{k?right:u,k?top:v,right,v,u,top},52,tile};
+                land_faces[land_face_count++]=(struct Face){{ids[0],ids[1],ids[2]},{k?right:u,k?top:v,right,v,u,top},52,tile};
             }
         }
     }
     MATRIX m=world_view;
     int x=tx*4096+2048,y=ty*4096+2048;
     for(int j=0;j<3;j++)m.t[j]+=(m.m[j][0]*x+m.m[j][1]*y)>>12;
-    configure_view(&m);project(verts,projected,SIDE*SIDE);
-    for(int i=0;i<face_count;i++){
-        const struct Face *f=faces+i;
+    configure_view(&m);project(verts,land_projected,LAND_SIDE*LAND_SIDE);
+    land_prepared=1;
+}
+
+static void distant_land(int px,int py){
+    if(!land_prepared)prepare_distant_land(px,py);
+    const struct Screen *projected=land_projected;
+    for(int i=0;i<land_face_count;i++){
+        const struct Face *f=land_faces+i;
         const uint16_t *ids=f->ids;
         const struct Screen *a=projected+ids[0],*b=projected+ids[1],*c=projected+ids[2];
         if(a->depth<NEAR_PLANE && b->depth<NEAR_PLANE && c->depth<NEAR_PLANE)continue;
@@ -2351,6 +2405,7 @@ int main(void) {
     run.vram_bytes=PIXEL_VRAM_BYTES+BUILDING_SLOTS*2592+18*2080+2*320*240*2+2*(font.prect->w*font.prect->h+
                                                 font.crect->w*font.crect->h);
     int frame=boot_front, previous=0, last_buttons=0;
+    unsigned char seen_fire_press=fire_press_count;
     const unsigned refresh_hz=GetVideoMode()==MODE_PAL?50:60;
     unsigned fps=0,sample_frames=0,sample_start=0;
     for (;;) {
@@ -2358,6 +2413,7 @@ int main(void) {
             timing_enabled=0;
             play_story_movies(&frame);
             last_buttons=read_buttons();
+            seen_fire_press=fire_press_count;
             clip_input(0,0);
             previous=0;
             sample_start=sample_frames=fps=0;
@@ -2409,6 +2465,9 @@ int main(void) {
             if(held&0x0800)buttons|=PAD_CIRCLE;
             if(run.weapon && (held&0x0c00))buttons|=PAD_R1;
         }
+        unsigned char fire_press=fire_press_count;
+        int fire_edge=fire_press!=seen_fire_press && run.on_foot;
+        seen_fire_press=fire_press;
         int edge=buttons & ~last_buttons;last_buttons=buttons;
         int menu_was_open=trainer_menu;trainer_input(buttons,edge);
         if(menu_was_open || trainer_menu){map_previous=buttons;buttons=edge=0;}
@@ -2492,7 +2551,7 @@ int main(void) {
                     pitch_s=isin(-run.orbit_pitch);pitch_c=icos(-run.orbit_pitch);
                 }else place_camera(225,foot_height+100+run.orbit_pitch/2,run.player_x,focus_y,foot_height+58);
             }else place_camera(distance,eye_height+chassis_height-40,run.x,focus_y,chassis_height);
-            if(run.on_foot && !run.jump_phase && !clip_open && run.health)fight_input(buttons,edge);
+            if(run.on_foot && !run.jump_phase && !clip_open && run.health)fight_input(buttons,edge | (fire_edge && !menu_was_open && !trainer_menu ? PAD_CIRCLE : 0));
             support_ceiling=(run.on_foot?foot_height:chassis_height-40)+16;
             support_depth=(pitch_c*resolved_distance-pitch_s*((run.on_foot?foot_height:chassis_height)-eye_height))>>14;
             if(!run.on_foot){
@@ -2502,23 +2561,28 @@ int main(void) {
                 int extent=vehicle_half(run.vehicle_model,1)+vehicle_half(run.vehicle_model,0);
                 vehicle_floor_bucket=support_depth+(extent>>2)+8;
             }else vehicle_floor_bucket=support_depth+24;
+            view(0);
+            land_prepared=0;
+            if(run.speed || run.on_foot){
+                prepare_distant_land(run.on_foot?run.player_x:run.x,focus_y);
+                configure_view(&world_view);
+            }
+            struct Mesh player={0,player_faces,COUNT(pose_vertex),COUNT(player_faces)};
+            enum PlayerProjection player_state=PLAYER_HIDDEN;
+            if(run.on_foot){
+                view_s=isin(heading-run.player_heading);view_c=icos(heading-run.player_heading);view(2);
+                last_actor=-1;
+                player.points=fight_pose(buttons);
+                player_state=prepare_player_skin(&player);
+            }
             diag_step(22,"WAIT GPU");
             begin_scene();
             drive_checkpoint(16);
             used=0;
-            view(0);
-            // Submit the player before scenery can fill the command buffer.
             if(run.on_foot){
-                view_s=isin(heading-run.player_heading);view_c=icos(heading-run.player_heading);view(2);
-                last_actor=-1;
-                struct Mesh player={fight_pose(buttons),player_faces,COUNT(pose_vertex),COUNT(player_faces)};
-                int before=used;
-                // The pose is already skinned. Batch its vertices on the GTE;
-                // render_mesh retains the clipped path for near-plane crossings.
-                rigid_actor=1;
-                render_mesh(&player,0);
-                rigid_actor=0;
-                run.player_packets=used-before;
+                if(player_state==PLAYER_PROJECTED)draw_player_skin(&player);
+                else if(player_state==PLAYER_CLIPPED)draw_mesh_faces(&player,0,0,0,player.faces_n,0);
+                run.player_packets=used;
                 if(run.weapon && !clip_open && run.health){
                     struct Mesh gun=weapon_meshes[run.weapon-1];
                     struct Point moved[COUNT(chromegun_points)>COUNT(colt45_points)?COUNT(chromegun_points):COUNT(colt45_points)];
