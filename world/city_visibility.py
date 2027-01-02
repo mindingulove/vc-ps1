@@ -60,7 +60,13 @@ def prepare_cell(raw, links):
         axes = list(zip(*(points[v] for v in ids)))
         bounds = [n for a in axes[:3] for n in (min(a), max(a))]
         BOUNDS.pack_into(data, meta + g * 16, *bounds, min(ids), max(ids))
-        data[meta + groups * 16 + g] = len(far)
+        # Bit 7 means every surviving corner keeps its original position.
+        # Older cells have this bit clear and use the vertex remap as usual.
+        identity = all(representatives[v] == v for face in far for v in face[:3])
+        # These opaque road, verge and wall materials share the simple distant pass.
+        street = all(face[9] in (252, 59) or
+                     (face[9] == 251 and not face[10] & 0x70) for face in group)
+        data[meta + groups * 16 + g] = len(far) | (0x80 if identity else 0) | (0x40 if street else 0)
         for i, face in enumerate(group, first):
             FACE.pack_into(data, face_start + i * 14, *face)
 

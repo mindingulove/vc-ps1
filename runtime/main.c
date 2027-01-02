@@ -1784,6 +1784,31 @@ static void draw_far_world(const struct Mesh *mesh,int first,int end,int lod,int
     }
 }
 
+// The city packer verifies the materials of each street group. Keep the
+// oversize GPU primitive fallback, depth bias and raster seam treatment.
+static void draw_far_street(const struct Mesh *mesh,int first,int end,int lod,int batched){
+    for(int i=first;i<end && used<packet_limit;i++){
+        const struct Face *f=mesh->faces+i;
+        unsigned ia=f->ids[0],ib=f->ids[1],ic=f->ids[2];
+        if(lod){ia=mesh->points[ia].pad;ib=mesh->points[ib].pad;ic=mesh->points[ic].pad;}
+        const struct Screen *a=screen+ia,*b=screen+ib,*c=screen+ic;
+        if(a->clip&b->clip&c->clip&CLIP_EDGES)continue;
+        if((a->clip|b->clip|c->clip)&CLIP_GPU_SPAN){
+            draw_far_world(mesh,i,i+1,lod,batched);continue;
+        }
+        if(!near_bridge_deck && collapsed_extent(a,b,c))continue;
+        int z=face_bucket(a->depth+b->depth+c->depth);
+        if(z>=BUCKETS/2)continue;
+        const struct RigidStyle *style;
+        if(f->tex==251)style=&wall_styles[city_tex_slot][f->shade&15];
+        else{
+            style=&road_styles[f->shade&127];
+            z=f->tex==252?far_edge_bucket(a,b,c):verge_bucket(z,f->shade&128);
+        }
+        textured_face(packets+used++,z,a,b,c,f,*style,street_shade,0,0);
+    }
+}
+
 // Entire pages of layered walls share an atlas. Keep their hot loop small
 // enough for the instruction cache. Exceptional clipped spans use the full path.
 static void draw_facade_page(const struct Mesh *mesh,int first,int end,int batched){
@@ -1873,7 +1898,9 @@ static void render_world_mesh(const struct Mesh *m,const MATRIX *view,const stru
             int dx=x-bound(x,b->axis[0][0],b->axis[0][1]);
             int dy=y-bound(y,b->axis[1][0],b->axis[1][1]);
             if(dx*dx+dy*dy>range*range){
-                count=terrain->far_count[g];use_lod[g]=1;
+                unsigned batch=terrain->far_count[g];
+                count=batch&31;
+                use_lod[g]=(batch&0x80)==0;
             }
         }else if(coarse_building){
             // Adjacent face groups must agree on the positions of shared vertices.
@@ -1884,6 +1911,8 @@ static void render_world_mesh(const struct Mesh *m,const MATRIX *view,const stru
         min_z+=(depth_axis[1]*b->axis[1][near_y])>>12;
         min_z+=(depth_axis[2]*b->axis[2][near_z])>>12;
         if(min_z>far_depth && count)use_lod[g]|=2;
+        if((use_lod[g]&2) && terrain && terrain->has_lod && !neon_only && building_floor_z==-32768 &&
+           (terrain->far_count[g]&0x40))use_lod[g]|=8;
         visible[g]=count;
         if(!count)continue;
         // RTPT returns screen positions and unsigned depth for three vertices.
@@ -1916,6 +1945,7 @@ static void render_world_mesh(const struct Mesh *m,const MATRIX *view,const stru
         int end=(g-1)*FACES_PER_GROUP+visible[g-1];
         if((use_lod[start]&3)==2 && building && building->facade_only && !near_bridge_deck)
             draw_facade_page(m,start*FACES_PER_GROUP,end,use_lod[start]&4);
+        else if(use_lod[start]&8)draw_far_street(m,start*FACES_PER_GROUP,end,use_lod[start]&1,use_lod[start]&4);
         else if(use_lod[start]&2)draw_far_world(m,start*FACES_PER_GROUP,end,use_lod[start]&1,use_lod[start]&4);
         else draw_mesh_faces(m,0,0,start*FACES_PER_GROUP,end,use_lod[start]&1);
     }

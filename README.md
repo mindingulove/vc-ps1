@@ -207,6 +207,8 @@ For the on-foot slowdown, run `VC_MIN_STRAFE_FPS=11 sh runtime/verify.sh aim-str
 
 Run `sh runtime/verify.sh moving-20` to check a 20 FPS average on both the hotel drive and the northern streaming route. The northern replay also checks that the street stays visible and the car stays grounded. Both tests count game frames against emulated VBlanks. Individual frames can take longer than 50 ms.
 
+The city packer marks distant road, verge and wall groups that can use the same short draw loop. It also marks groups whose distant triangles keep all their original vertex indices. These flags skip material checks and vertex lookups during gameplay. Earlier cell files still use the general renderer.
+
 Each building region starts with its directory and compressed facades in one consecutive CD read. The packer limits the record to the console’s staging buffer and skips oversized candidates so smaller nearby pages can still fit. The current city build reads at most 17 sectors per region entry. Fast-travel bundles fit the 72-sector command arena. The destination directory and ground load first. Nearby facades that fit arrive in the same read, and the normal stream supplies the rest.
 
 While driving, eligible buildings switch to simplified 3D meshes with textures baked from four side views and one roof view. The mesh keeps the building’s orientation as the camera turns. At greater distances selected buildings use textured skyline walls. The packer checks each proposed driving mesh against the source silhouette from five directions.
