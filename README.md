@@ -201,7 +201,7 @@ With existing imported assets, run `uv run --script world/pack_city.py` before `
 
 Run `sh runtime/verify.sh mission-movie` to select New Game and play the complete opening without pressing skip. The replay checks the decoded picture, dialogue level, and transition to the second cutscene. To repeat this test with Beetle PSX, set `VC_TEST_CORE` to the absolute path of its libretro library.
 
-To test a rebuilt disc before burning, set `VC_TEST_CORE` to your Beetle PSX libretro library and run `sh runtime/verify.sh console-replay`. It boots the local CUE with native 2× CD timing, plays the opening, then tests digital and analog strafing, driving, traffic model loading, animation selection, and the map report. The driving and strafing replays measure gameplay as it runs. Only the map-report replay forces a slowdown to check the readout.
+To test a rebuilt disc before burning, set `VC_TEST_CORE` to your Beetle PSX libretro library and run `sh runtime/verify.sh console-replay`. It boots the local CUE with native 2× CD timing, plays the opening, then tests digital and analog strafing, driving, traffic model loading, animation selection, and the map report. The boundary-return replay moves the car across a cell boundary and back and checks that the game restores resident street data and keeps all four wheels grounded. The driving and strafing replays measure gameplay as it runs. Only the map-report replay forces a slowdown to check the readout.
 
 Run `sh runtime/verify.sh moving-20` to check a 20 FPS average on both the hotel drive and the northern streaming route. The northern replay also checks that the street stays visible and the car stays grounded. Both tests count game frames against emulated VBlanks. Individual frames can take longer than 50 ms.
 

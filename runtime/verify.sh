@@ -26,7 +26,7 @@ if [ "${1:-}" = console-replay ]; then
     export VC_NOPOLICE=$(symbol police_disabled)
     export VC_PRESENTATION_TICK=$(symbol presentation_tick)
     export VC_MAP_STATS=$(symbol map_frame_stats) VC_MAP_PHASE=$(symbol map_phase_stats)
-    for scene in mission-movie aim-strafe-pad aim-strafe-stick city-drive north-stream-drive traffic-close library slow-map-report; do
+    for scene in mission-movie aim-strafe-pad aim-strafe-stick city-drive north-stream-drive cell-revisit traffic-close library slow-map-report; do
         echo "Replaying $scene"
         VC_CURB_TEST="$scene" replay
     done

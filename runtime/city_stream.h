@@ -209,7 +209,12 @@ static void city_tick(int pause_requests,int px,int py,int heading,int preview,i
     settled_x=settled_y=0x7fff;
     for(int i=0;i<9;i++){
         struct CityCell *cell=city_cells+i;
-        if(cell->valid && (abs(cell->x-center_x)>1 || abs(cell->y-center_y)>1)){
+        int nearby=abs(cell->x-center_x)<=1 && abs(cell->y-center_y)<=1;
+        if(cell->retired && nearby){
+            // The slot still owns both its decoded mesh and its VRAM tiles.
+            // A turn back across the boundary needs no seek or new upload.
+            cell->retired=0;cell->valid=1;run.city_reuses++;
+        }else if(cell->valid && !nearby){
             cell->retired=1;cell->valid=0;run.city_evictions++;
         }
     }

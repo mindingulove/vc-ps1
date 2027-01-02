@@ -1118,7 +1118,7 @@ static inline int screen_area(const struct Screen *a,const struct Screen *b,cons
         : "=r"(area) : "r"(a),"r"(b),"r"(c),"m"(*a),"m"(*b),"m"(*c) : "$8");
     return area;
 }
-static __attribute__((noinline)) void draw_rigid_faces(const struct Mesh *m,const unsigned short *indices,int count,int sided,int ground,int detailed_car){
+static inline __attribute__((always_inline)) void submit_rigid_faces(const struct Mesh *m,const unsigned short *indices,int count,int sided,int ground,int detailed_car){
     int light=street_shade;
     for(int i=0;i<count && used<packet_limit;i++){
         const struct Face *f=m->faces+(indices?indices[i]:i);
@@ -1149,6 +1149,13 @@ static __attribute__((noinline)) void draw_rigid_faces(const struct Mesh *m,cons
             textured_face(packet,bucket,a,b,c,f,style,k,0,0);
         }
     }
+}
+// Pick the face loop once per group. Solid car panels, two-sided scenery
+// and sorted traffic use different winding, lighting and depth rules.
+static __attribute__((noinline)) void draw_rigid_faces(const struct Mesh *m,const unsigned short *indices,int count,int sided,int ground,int detailed_car){
+    if(sided && !ground && !detailed_car)
+        submit_rigid_faces(m,indices,count,1,0,0);
+    else submit_rigid_faces(m,indices,count,sided,ground,detailed_car);
 }
 // The resident player skin has one opaque material. Its pose changes every frame,
 // but the texture and lighting are shared by all the submitted triangles.
@@ -2063,7 +2070,7 @@ static void prepare_parked_ground(int px,int py){
     }
     int key[]={px,py,cam_x,cam_y,eye_height,cam_s,cam_c,pitch_s,pitch_c,
                support_ceiling,vehicle_floor_bucket,street_shade,run.stream,
-               run.city_loads,heavy_frames>=6,packet_write_serial,run.heading,
+               run.city_loads+run.city_reuses,heavy_frames>=6,packet_write_serial,run.heading,
                building_generation,run.city_evictions,lower_detail,minute_of_day/60,reserve};
     _Static_assert(sizeof(key)==sizeof(previous_key),"ground cache inputs");
     int same=!memcmp(key,previous_key,sizeof(key));

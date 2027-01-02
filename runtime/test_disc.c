@@ -1797,6 +1797,30 @@ int main(int argc,char **argv){
             }
             continue;
         }
+        if(variant && !strcmp(variant,"cell-revisit") && state.frames>=6){
+            static int phase,evictions,reuses,started;
+            pressed=0;
+            if(!phase && state.city_loads>=9){
+                started=state.frames;evictions=state.city_evictions;reuses=state.city_reuses;
+                int pose[]={28*64,8*64,0,0};
+                memcpy(ram+address,pose,sizeof(pose));
+                phase=1;
+            }else if(phase==1 && state.city_evictions>evictions){
+                int pose[]={28*64,-8*64,0,0};
+                memcpy(ram+address,pose,sizeof(pose));
+                phase=2;
+            }else if(phase==2 && state.city_reuses>reuses && state.grounded==4){
+                printf("Boundary return restored %d resident cells, wheels grounded %d/4\n",
+                       state.city_reuses-reuses,state.grounded);
+                return 0;
+            }
+            if((!phase && state.frames>600) || (phase && state.frames-started>100)){
+                fprintf(stderr,"Boundary return timed out in phase %d after %d loads and %d reuses\n",
+                        phase,state.city_loads,state.city_reuses);
+                return 1;
+            }
+            continue;
+        }
         if(variant && !strcmp(variant,"cell-return") && state.frames>=6){
             int t=state.frames-6;
             static int loads,evictions;

@@ -190,9 +190,6 @@ __wrap_memcpy:
     move $v0,$a0
     sltiu $t0,$a2,16
     bnez $t0,4f
-    xor $t1,$a0,$a1
-    andi $t1,3
-    bnez $t1,4f
     nop
 1:
     andi $t0,$a0,3
@@ -207,6 +204,8 @@ __wrap_memcpy:
 2:
     sltiu $t0,$a2,16
     bnez $t0,4f
+    andi $t1,$a1,3
+    bnez $t1,7f
     nop
 3:
     lw $t0,0($a1)
@@ -234,4 +233,27 @@ __wrap_memcpy:
     addiu $a0,1
 6:
     jr $ra
+    nop
+
+/* LWL/LWR assemble little-endian source words when only the destination
+ * is aligned. Interleave independent registers to cover the load delays. */
+7:
+    lwl $t0,3($a1)
+    lwl $t1,7($a1)
+    lwl $t2,11($a1)
+    lwl $t3,15($a1)
+    lwr $t0,0($a1)
+    lwr $t1,4($a1)
+    lwr $t2,8($a1)
+    lwr $t3,12($a1)
+    addiu $a2,-16
+    sw $t0,0($a0)
+    sw $t1,4($a0)
+    sw $t2,8($a0)
+    sw $t3,12($a0)
+    sltiu $t0,$a2,16
+    addiu $a1,16
+    beqz $t0,7b
+    addiu $a0,16
+    b 4b
     nop

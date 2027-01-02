@@ -18,5 +18,5 @@ struct State {
     unsigned safehouses_owned;
     int story_movie,story_movie_frame,story_suit,story_passenger,passenger_x,passenger_y,passenger_z;
     unsigned skyline_slots, duplicate_building_slots;
-    int player_packets;
+    int player_packets,city_reuses;
 };

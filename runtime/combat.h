@@ -344,6 +344,19 @@ static void hud_number(const char *text,int right,int y,int w,int h,int color){
     }
 }
 static void fight_hud(int minute){
+    struct HudValues {int minute,money,health,wanted,weapon,ammo,clip,show_health;};
+    static struct HudValues previous;
+    static uint32_t head;
+    struct HudValues current={minute,run.money,run.health,run.wanted,run.weapon,run.ammo,run.clip_ammo,
+                              !run.health || run.health>=10 || (run.frames&8)!=0};
+    // Only the first glyph's outgoing link belongs to the previous scene.
+    // Interior HUD links and texture coordinates stay valid across frames.
+    if(head && !memcmp(&current,&previous,sizeof(current))){
+        setaddr(hud_glyphs,getaddr(order));
+        setaddr(order,head);
+        return;
+    }
+    previous=current;
     glyph_count=0;
     char line[24];
     int right=264;
@@ -351,7 +364,7 @@ static void fight_hud(int minute){
     hud_number(line,right,12,7,9,0x61c2f7);
     snprintf(line,sizeof(line),"$%d",run.money);
     hud_number(line,right,24,7,9,0x00cf85);
-    if(!run.health || run.health>=10 || (run.frames&8)){
+    if(current.show_health){
         snprintf(line,sizeof(line),"%03d",run.health);
         hud_number(line,right,36,7,9,0xff96e1);
         hud_character(12,right-35,36,9,9,0xff96e1);
@@ -365,4 +378,5 @@ static void fight_hud(int minute){
         else snprintf(line,sizeof(line),"%d-%d",run.ammo-run.clip_ammo,run.clip_ammo);
         hud_number(line,302,48,5,7,0xff96e1);
     }
+    head=getaddr(order);
 }

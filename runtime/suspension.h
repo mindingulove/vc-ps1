@@ -143,10 +143,11 @@ static struct GroundSample wheel_ground(int wheel,int x,int y,int ref){
         struct GroundSample ground;
     } cache[4];
     struct WheelGroundCache *c=cache+wheel;
-    if(c->valid && c->x==x && c->y==y && c->ref==ref && c->loads==run.city_loads &&
+    int publications=run.city_loads+run.city_reuses;
+    if(c->valid && c->x==x && c->y==y && c->ref==ref && c->loads==publications &&
        c->evictions==run.city_evictions && c->stream==run.stream)return c->ground;
     struct GroundSample ground=ground_query(x,y,1,ref);
-    *c=(struct WheelGroundCache){x,y,ref,run.city_loads,run.city_evictions,run.stream,1,ground};
+    *c=(struct WheelGroundCache){x,y,ref,publications,run.city_evictions,run.stream,1,ground};
     return ground;
 }
 
