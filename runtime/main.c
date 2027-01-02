@@ -660,6 +660,14 @@ static inline __attribute__((always_inline)) int outside_view(const struct Scree
     return (pa&pb&pc&0x08000800u)!=0;
 }
 
+// x in [-256,767] and y in [-128,383] guarantee spans within 1023 x 511.
+// Bias both signed 11-bit GTE coordinates and test them in one word.
+static inline __attribute__((always_inline)) unsigned span_flags(const struct Screen *p){
+    uint32_t xy;
+    __builtin_memcpy(&xy,p,4);
+    return ((xy&0x07ff07ffu)+0x00800100u)&0x06000400u;
+}
+
 // Exact unsigned division by twelve for three positive projected depths.
 static inline __attribute__((always_inline)) int face_bucket(unsigned depth_sum){
     return ((uint64_t)depth_sum*0xaaaaaaabu)>>35;
@@ -794,7 +802,7 @@ static __attribute__((noinline)) void emit_triangle(const struct Screen *a,const
     int ax=a->x,bx=b->x,cx=c->x;
     int ay=a->y,by=b->y,cy=c->y;
     if(guard!=2 && outside_view(a,b,c))return;
-    if(guard && (unsigned)(ax|ay|bx|by|cx|cy)>511 && (abs(ax-bx)>1023 || abs(ax-cx)>1023 || abs(bx-cx)>1023 ||
+    if(guard && (span_flags(a)|span_flags(b)|span_flags(c)) && (abs(ax-bx)>1023 || abs(ax-cx)>1023 || abs(bx-cx)>1023 ||
                  abs(ay-by)>511 || abs(ay-cy)>511 || abs(by-cy)>511 ||
                  ax<=-1023 || bx<=-1023 || cx<=-1023 || ax>=1023 || bx>=1023 || cx>=1023 ||
                  ay<=-1023 || by<=-1023 || cy<=-1023 || ay>=1023 || by>=1023 || cy>=1023)){
@@ -1392,7 +1400,10 @@ static int draw_cached_body(int chase){
     }else{
         configure_view(&rolling.view);
         project_batch(box,RENDER_SCRATCH->corners,8);
-        if(!projected_depth_safe(RENDER_SCRATCH->corners,8,NEAR_PLANE))return 0;
+        if(!projected_depth_safe(RENDER_SCRATCH->corners,8,NEAR_PLANE)){
+            if(projection_invisible(RENDER_SCRATCH->corners,8))return 1;
+            return 0;
+        }
     }
     struct Screen *corners=RENDER_SCRATCH->corners;
     int first=drawing_first_car && used==0;
@@ -1412,12 +1423,25 @@ static int draw_cached_body(int chase){
         memcpy(order+body_low,body_links.heads,(body_high-body_low+1)*sizeof(*order));
         used=body_cache_end;
     }else if(reuse){
+        unsigned begin=(uintptr_t)(packets+previous_start)&0xffffff;
+        unsigned end=(uintptr_t)(packets+body_cache_end)&0xffffff;
         for(int k=body_low;k<=body_high;k++){
-            struct BodyBucket chain=body_links.chains[k-body_low];
-            if(chain.tail<0)continue;
-            uint32_t *tail=packets[chain.tail].window.code;
+            struct BodyBucket *chain=body_links.chains+(k-body_low);
+            if(chain->head<0)continue;
+            // Walk a chain only when a later frame actually reuses it. A
+            // changing camera can replace the body every frame.
+            if(chain->tail<0){
+                uint32_t *tag=packets[chain->head].window.code;
+                unsigned next=getaddr(tag);
+                while(next>=begin && next<end){
+                    tag=(uint32_t *)(0x80000000u|next);
+                    next=getaddr(tag);
+                }
+                chain->tail=previous_start+(((uintptr_t)tag&0xffffff)-begin)/sizeof(*packets);
+            }
+            uint32_t *tail=packets[chain->tail].window.code;
             *tail=(8u<<24)|getaddr(order+k);
-            setaddr(order+k,packets[chain.head].window.code);
+            setaddr(order+k,packets[chain->head].window.code);
         }
         used=body_cache_end;
     }else{
@@ -1444,15 +1468,7 @@ static int draw_cached_body(int chase){
             struct BodyBucket *chain=body_links.chains+(k-body_low);
             unsigned addr=getaddr(order+k);
             chain->tail=-1;
-            if(addr<begin || addr>=end)continue;
-            chain->head=previous_start+(addr-begin)/sizeof(*packets);
-            for(;;){
-                uint32_t *tag=(uint32_t *)(0x80000000u|addr);
-                unsigned next=getaddr(tag);
-                if(next<begin || next>=end)break;
-                addr=next;
-            }
-            chain->tail=previous_start+(addr-begin)/sizeof(*packets);
+            chain->head=(addr>=begin && addr<end)?previous_start+(addr-begin)/sizeof(*packets):-1;
         }
         body_cache_end=used;
     }
@@ -1576,6 +1592,10 @@ static void classify_world_points(unsigned first,unsigned end){
     }
 }
 
+static inline __attribute__((always_inline)) int on_building_floor(const struct Mesh *mesh,unsigned a,unsigned b,unsigned c){
+    return building_floor_z!=-32768 && below_car(mesh->points+a,mesh->points+b,mesh->points+c);
+}
+
 // Distant street faces use a single material and need no affine subdivision.
 // Keep exceptional projected spans on the clipping path for the PS1 GPU.
 static void draw_far_world(const struct Mesh *mesh,int first,int end,int lod,int batched){
@@ -1628,12 +1648,11 @@ static void draw_far_world(const struct Mesh *mesh,int first,int end,int lod,int
         if(!batched && depth_sum<3*32*UNIT && (bridge_detail(f,0) ||
             (hotel_face_near(f,0) &&
              (hotel_edge_warps(a,b) || hotel_edge_warps(b,c) || hotel_edge_warps(c,a))))){
-            support_floor_face=building_floor_z!=-32768 && below_car(mesh->points+ia,mesh->points+ib,mesh->points+ic);
+            support_floor_face=on_building_floor(mesh,ia,ib,ic);
             surface_triangle(a,b,c,f->uv,f,2);continue;
         }
         int area=screen_area(a,b,c);
         if(!area || (area>0 && material_single_sided(f)))continue;
-        int floor=building_floor_z!= -32768 && below_car(mesh->points+ia,mesh->points+ib,mesh->points+ic);
         if(guard &&
            (abs(a->x-b->x)>1023 || abs(a->x-c->x)>1023 || abs(b->x-c->x)>1023 ||
             abs(a->y-b->y)>511 || abs(a->y-c->y)>511 || abs(b->y-c->y)>511 ||
@@ -1644,7 +1663,8 @@ static void draw_far_world(const struct Mesh *mesh,int first,int end,int lod,int
                 project(mesh->points+ib,screen+ib,1);
                 project(mesh->points+ic,screen+ic,1);
             }
-            support_floor_face=floor;clip_large(a,b,c,f->uv,f,0,0);continue;
+            support_floor_face=on_building_floor(mesh,ia,ib,ic);
+            clip_large(a,b,c,f->uv,f,0,0);continue;
         }
         int z=face_bucket(depth_sum);
         if(z>=BUCKETS/2)continue;
@@ -1658,7 +1678,7 @@ static void draw_far_world(const struct Mesh *mesh,int first,int end,int lod,int
             else if(shade==127)bucket=BUCKETS-300;
             else if(shade==126)bucket=BUCKETS-700+bound(z>>3,0,170);
             if(covered && building_above_cover)bucket=BUCKETS-8;
-            if(floor && bucket<vehicle_floor_bucket)bucket=vehicle_floor_bucket;
+            if(bucket<vehicle_floor_bucket && on_building_floor(mesh,ia,ib,ic))bucket=vehicle_floor_bucket;
             POLY_F3 *p=(POLY_F3*)&packets[used++].triangle;
             setPolyF3(p);setRGB0(p,f->uv[0]*light>>7,f->uv[1]*light>>7,f->uv[2]*light>>7);
             __builtin_memcpy(&p->x0,a,4);__builtin_memcpy(&p->x1,b,4);__builtin_memcpy(&p->x2,c,4);
@@ -1692,10 +1712,11 @@ static void draw_far_world(const struct Mesh *mesh,int first,int end,int lod,int
             style=facade_styles[active_building_slot][half_uv][shade&128?16:(shade&15)];
             if(shade&16){semi=!(shade&64);rgb=light*3/4;}
         }else{
-            support_floor_face=floor;emit_triangle(a,b,c,f->uv,f,0,0,1);continue;
+            support_floor_face=on_building_floor(mesh,ia,ib,ic);
+            emit_triangle(a,b,c,f->uv,f,0,0,1);continue;
         }
         if(covered && building_above_cover)bucket=BUCKETS-8;
-        if(floor && bucket<vehicle_floor_bucket)bucket=vehicle_floor_bucket;
+        if(bucket<vehicle_floor_bucket && on_building_floor(mesh,ia,ib,ic))bucket=vehicle_floor_bucket;
         if(f->tex==SHOP_INTERIOR)bucket=bound(bucket+shop_depth_bias,0,BUCKETS/2-1);
         textured_face(packets+used++,bucket,a,b,c,f,style,rgb,semi,half_uv);
     }
